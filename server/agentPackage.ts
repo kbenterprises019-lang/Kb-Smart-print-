@@ -613,19 +613,27 @@ pause
   folder.file('README.txt', readmeTxt);
 }
 
+export async function buildWindowsPrintAgentZipBytes(
+  branch: Branch,
+  serverBaseUrl: string
+): Promise<Uint8Array> {
+  const zip = new JSZip();
+  addBranchFilesToFolder(zip, branch, serverBaseUrl);
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
 export async function buildWindowsPrintAgentZip(
   branch: Branch,
   serverBaseUrl: string
 ): Promise<Buffer> {
-  const zip = new JSZip();
-  addBranchFilesToFolder(zip, branch, serverBaseUrl);
-  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  const bytes = await buildWindowsPrintAgentZipBytes(branch, serverBaseUrl);
+  return Buffer.from(bytes);
 }
 
-export async function buildMultiBranchWindowsSuiteZip(
+export async function buildMultiBranchWindowsSuiteZipBytes(
   branches: Branch[],
   serverBaseUrl: string
-): Promise<Buffer> {
+): Promise<Uint8Array> {
   const zip = new JSZip();
   const safeBaseUrl = String(serverBaseUrl || 'https://print.kbenterprisess.co.in').replace(/\/$/, '');
 
@@ -692,5 +700,13 @@ HOW TO SET UP YOUR 2 BRANCHES IN 5 MINUTES:
   zip.file('Open-Central-Admin-Dashboard.bat', centralDashboardBat);
   zip.file('2-BRANCH-SETUP-GUIDE.txt', masterGuide);
 
-  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+export async function buildMultiBranchWindowsSuiteZip(
+  branches: Branch[],
+  serverBaseUrl: string
+): Promise<Buffer> {
+  const bytes = await buildMultiBranchWindowsSuiteZipBytes(branches, serverBaseUrl);
+  return Buffer.from(bytes);
 }
