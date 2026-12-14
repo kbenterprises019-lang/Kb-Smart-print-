@@ -7,6 +7,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   MapPin,
   MessageCircle,
@@ -38,12 +39,24 @@ import { type InspectedDocument, inspectUploadedFile } from '../utils/documentIn
 import { AppDownloadModal } from './AppDownloadModal';
 import { BranchQrModal } from './BranchQrModal';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
+import { GoogleDriveModal, type ImportedDriveFileResult } from './GoogleDriveModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { PromotionsView } from './PromotionsView';
+
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per file
+const CHUNKED_UPLOAD_THRESHOLD_BYTES = 10 * 1024 * 1024; // Use 5 MB chunked streaming for files > 10 MB
+
+function formatSizeLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 interface QueuedLocalDoc {
   clientId: string;
   file: File;
+  displaySizeBytes?: number;
+  stagedUploadId?: string;
+  sourceLabel?: string;
   inspection: InspectedDocument;
   totalPages: number;
   settings: PrintDocumentSettings;
@@ -101,12 +114,19 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [showAppModal, setShowAppModal] = useState(false);
+  const [driveModalState, setDriveModalState] = useState<{ open: boolean; targetMode: 'bw' | 'color' }>({
+    open: false,
+    targetMode: 'bw',
+  });
   const [sharedFiles, setSharedFiles] = useState<File[]>([]);
   const [loadingSharedFiles, setLoadingSharedFiles] = useState(false);
 
   // Checkout state
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ fileName: string; percent: number } | null>(
+    null
+  );
 
   // Created order payment panel
   const [createdOrder, setCreatedOrder] = useState<PrintOrder | null>(null);
@@ -236,16 +256,16 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     if (files.length === 0) return;
 
     const allowed = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|jpg|jpeg|png|webp)$/i;
-    const rejected = files.filter((f) => !allowed.test(f.name) || f.size > 25 * 1024 * 1024);
+    const rejected = files.filter((f) => !allowed.test(f.name) || f.size > MAX_UPLOAD_BYTES);
     if (rejected.length > 0) {
       setUploadError(
-        `Skipped unsupported or >25MB file(s): ${rejected.map((f) => f.name).join(', ')}`
+        `Skipped unsupported or >1 GB file(s): ${rejected.map((f) => f.name).join(', ')}`
       );
     } else {
       setUploadError(null);
     }
 
-    const valid = files.filter((f) => allowed.test(f.name) && f.size <= 25 * 1024 * 1024);
+    const valid = files.filter((f) => allowed.test(f.name) && f.size <= MAX_UPLOAD_BYTES);
     if (valid.length === 0) return;
 
     setInspectingSection(targetColorMode);
@@ -318,6 +338,109 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     });
   };
 
+  const handleDriveImportComplete = async (imported: ImportedDriveFileResult) => {
+    setUploadError(null);
+    if (imported.file) {
+      await handleFilesSelected([imported.file], imported.targetColorMode);
+      return;
+    }
+    if (imported.stagedUpload) {
+      const s = imported.stagedUpload;
+      const lower = s.originalName.toLowerCase();
+      const kind: InspectedDocument['kind'] = lower.endsWith('.pdf')
+        ? 'pdf'
+        : /\.(jpg|jpeg|png|webp)$/.test(lower)
+          ? 'image'
+          : /\.(doc|docx)$/.test(lower)
+            ? 'word'
+            : /\.(xls|xlsx)$/.test(lower)
+              ? 'excel'
+              : /\.(ppt|pptx)$/.test(lower)
+                ? 'powerpoint'
+                : 'other';
+
+      const placeholderFile = new File([], s.originalName, { type: s.mimeType });
+      const newItem: QueuedLocalDoc = {
+        clientId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file: placeholderFile,
+        displaySizeBytes: s.sizeBytes,
+        stagedUploadId: s.stagedUploadId,
+        sourceLabel: 'Google Drive (Cloud Streamed)',
+        inspection: {
+          kind,
+          totalPages: 1,
+          detectedOrientation: kind === 'powerpoint' ? 'landscape' : 'portrait',
+          previewTextLines: [
+            `Imported directly from Google Drive (${formatSizeLabel(s.sizeBytes)}). Confirm total page count before checkout.`,
+          ],
+        },
+        totalPages: 1,
+        settings: {
+          paperSize: 'A4',
+          colorMode: imported.targetColorMode,
+          sides: 'single',
+          orientation: 'auto',
+          detectedOrientation: kind === 'powerpoint' ? 'landscape' : 'portrait',
+          duplexEdge: 'auto',
+          copies: 1,
+          pageRange: 'all',
+          pagesPerSheet: 1,
+        },
+      };
+      setDocs((prev) => [...prev, newItem].slice(0, 20));
+    }
+  };
+
+  const uploadFileInChunks = async (file: File): Promise<string> => {
+    setUploadProgress({ fileName: file.name, percent: 1 });
+    const initRes = await fetch(apiUrl('/api/uploads/init'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        totalSize: file.size,
+      }),
+    });
+    const initData = await initRes.json();
+    if (!initRes.ok) {
+      throw new Error(initData.error || `Could not start large upload for ${file.name}.`);
+    }
+
+    const uploadId: string = initData.uploadId;
+    const chunkSize: number = initData.chunkSize || 5 * 1024 * 1024;
+    let offset = 0;
+
+    while (offset < file.size) {
+      const end = Math.min(offset + chunkSize, file.size);
+      const chunkBlob = file.slice(offset, end);
+      const chunkRes = await fetch(apiUrl(`/api/uploads/${encodeURIComponent(uploadId)}/chunk`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: chunkBlob,
+      });
+      const chunkData = await chunkRes.json();
+      if (!chunkRes.ok) {
+        throw new Error(chunkData.error || `Failed while uploading ${file.name}.`);
+      }
+      offset = end;
+      setUploadProgress({
+        fileName: file.name,
+        percent: Math.min(99, Math.round((offset / file.size) * 100)),
+      });
+    }
+
+    const doneRes = await fetch(apiUrl(`/api/uploads/${encodeURIComponent(uploadId)}/complete`), {
+      method: 'POST',
+    });
+    const doneData = await doneRes.json();
+    if (!doneRes.ok) {
+      throw new Error(doneData.error || `Could not finalize upload for ${file.name}.`);
+    }
+    setUploadProgress({ fileName: file.name, percent: 100 });
+    return doneData.stagedUploadId as string;
+  };
+
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedBranch) return;
@@ -333,21 +456,48 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
 
     setUploadError(null);
     setSubmittingOrder(true);
+    setUploadProgress(null);
     try {
       const formData = new FormData();
+      const resolvedItemMetas: Array<{
+        clientId: string;
+        totalPages: number;
+        stagedUploadId?: string;
+        settings: PrintDocumentSettings;
+      }> = [];
+
       for (const item of docs) {
-        formData.append('files', item.file);
+        if (item.stagedUploadId) {
+          resolvedItemMetas.push({
+            clientId: item.clientId,
+            totalPages: item.totalPages,
+            stagedUploadId: item.stagedUploadId,
+            settings: item.settings,
+          });
+        } else if (item.file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+          const stagedId = await uploadFileInChunks(item.file);
+          resolvedItemMetas.push({
+            clientId: item.clientId,
+            totalPages: item.totalPages,
+            stagedUploadId: stagedId,
+            settings: item.settings,
+          });
+        } else {
+          formData.append('files', item.file);
+          resolvedItemMetas.push({
+            clientId: item.clientId,
+            totalPages: item.totalPages,
+            settings: item.settings,
+          });
+        }
       }
+
       formData.append(
         'metadata',
         JSON.stringify({
           branchId: selectedBranch.id,
           promoCode: promoCodeInput.trim(),
-          items: docs.map((d) => ({
-            clientId: d.clientId,
-            totalPages: d.totalPages,
-            settings: d.settings,
-          })),
+          items: resolvedItemMetas,
         })
       );
 
@@ -370,6 +520,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
       setUploadError(err instanceof Error ? err.message : 'Order creation failed.');
     } finally {
       setSubmittingOrder(false);
+      setUploadProgress(null);
     }
   };
 
@@ -464,6 +615,14 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             onOpenFreeTools={onOpenFreeTools}
             onOpenAdminWindowsSetup={onOpenAdmin}
           />
+          <button
+            type="button"
+            onClick={() => setDriveModalState({ open: true, targetMode: 'bw' })}
+            className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 transition-colors min-h-[40px] whitespace-nowrap"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+            Google Drive (1 GB)
+          </button>
           {onOpenFreeTools && (
             <button
               type="button"
@@ -907,26 +1066,38 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                         </span>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => section.inputRef.current?.click()}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold text-white transition-colors min-h-[38px] whitespace-nowrap ${
-                          isColor
-                            ? 'bg-blue-600 hover:bg-blue-700'
-                            : 'bg-slate-900 hover:bg-slate-800'
-                        }`}
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        {isSectionInspecting
-                          ? 'Inspecting…'
-                          : section.items.length > 0
-                            ? isColor
-                              ? 'Add Colour'
-                              : 'Add B&W'
-                            : isColor
-                              ? 'Upload Colour'
-                              : 'Upload B&W'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDriveModalState({ open: true, targetMode: section.mode })
+                          }
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors min-h-[38px] whitespace-nowrap"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                          Drive
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => section.inputRef.current?.click()}
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold text-white transition-colors min-h-[38px] whitespace-nowrap ${
+                            isColor
+                              ? 'bg-blue-600 hover:bg-blue-700'
+                              : 'bg-slate-900 hover:bg-slate-800'
+                          }`}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          {isSectionInspecting
+                            ? 'Inspecting…'
+                            : section.items.length > 0
+                              ? isColor
+                                ? 'Add Colour'
+                                : 'Add B&W'
+                              : isColor
+                                ? 'Upload Colour'
+                                : 'Upload B&W'}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -968,7 +1139,8 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                               : 'Drop Black & White files here or click to upload'}
                         </p>
                         <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
-                          PDF, Word, Excel, PowerPoint, Images (max 25 MB)
+                          PDF, Word, Excel, PowerPoint, Images (up to 1 GB) or import from Google
+                          Drive
                         </p>
                       </div>
                     ) : (
@@ -1006,8 +1178,9 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                                     </h3>
                                   </div>
                                   <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                                    {(item.file.size / 1024 / 1024).toFixed(2)} MB ·{' '}
+                                    {formatSizeLabel(item.displaySizeBytes ?? item.file.size)} ·{' '}
                                     {item.totalPages} page(s) · {item.inspection.detectedOrientation}
+                                    {item.sourceLabel ? ` · ${item.sourceLabel}` : ''}
                                   </p>
                                 </div>
                               </div>
@@ -1406,13 +1579,30 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                   />
                 </div>
 
+                {uploadProgress && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-blue-900">
+                      <span className="truncate">Uploading {uploadProgress.fileName}…</span>
+                      <span className="font-mono tabular-nums">{uploadProgress.percent}%</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-blue-200 overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 transition-all"
+                        style={{ width: `${uploadProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={docs.length === 0 || submittingOrder}
                   className="w-full rounded-xl bg-blue-600 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors min-h-[48px]"
                 >
                   {submittingOrder
-                    ? 'Uploading & Generating UPI QR…'
+                    ? uploadProgress
+                      ? `Uploading (${uploadProgress.percent}%)…`
+                      : 'Uploading & Generating UPI QR…'
                     : docs.length > 0
                       ? `Create Order & Pay ${formatINR(totals.totalAmount)}`
                       : 'Upload Files to Continue'}
@@ -1546,6 +1736,13 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           onOpenAdminWindowsSetup={onOpenAdmin}
         />
       )}
+
+      <GoogleDriveModal
+        open={driveModalState.open}
+        defaultTargetMode={driveModalState.targetMode}
+        onClose={() => setDriveModalState((prev) => ({ ...prev, open: false }))}
+        onImportComplete={handleDriveImportComplete}
+      />
     </div>
   );
 };

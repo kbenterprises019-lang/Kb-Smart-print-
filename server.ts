@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import multer from 'multer';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -160,6 +161,46 @@ const ALLOWED_MIMES = new Set([
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per document
+const UPLOAD_CHUNK_BYTES = 5 * 1024 * 1024; // 5 MB chunks for reliable large uploads
+
+interface StagedUploadRecord {
+  id: string;
+  originalName: string;
+  storedFileName: string;
+  diskPath: string;
+  mimeType: string;
+  expectedSize: number;
+  receivedBytes: number;
+  ready: boolean;
+  createdAt: number;
+}
+
+const stagedUploads = new Map<string, StagedUploadRecord>();
+const STAGED_UPLOAD_TTL_MS = 60 * 60 * 1000; // 60 minutes
+
+function purgeStagedUpload(uploadId: string, deleteFile = true) {
+  const rec = stagedUploads.get(uploadId);
+  if (!rec) return;
+  if (deleteFile) {
+    try {
+      if (fs.existsSync(rec.diskPath)) fs.unlinkSync(rec.diskPath);
+    } catch {
+      // ignore
+    }
+  }
+  stagedUploads.delete(uploadId);
+}
+
+function cleanupExpiredStagedUploads() {
+  const now = Date.now();
+  for (const [id, rec] of stagedUploads.entries()) {
+    if (now - rec.createdAt > STAGED_UPLOAD_TTL_MS) {
+      purgeStagedUpload(id, true);
+    }
+  }
+}
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
@@ -170,7 +211,7 @@ const upload = multer({
     },
   }),
   limits: {
-    fileSize: 25 * 1024 * 1024, // 25 MB per document
+    fileSize: MAX_UPLOAD_BYTES, // Up to 1 GB per document
     files: 20,
   },
   fileFilter: (_req, file, cb) => {
@@ -238,7 +279,7 @@ const shareUpload = multer({
     },
   }),
   limits: {
-    fileSize: 25 * 1024 * 1024,
+    fileSize: MAX_UPLOAD_BYTES,
     files: 10,
   },
   fileFilter: (_req, file, cb) => {
@@ -325,6 +366,7 @@ async function startServer() {
     try {
       cleanupExpiredUploadedFiles();
       cleanupExpiredShareBundles();
+      cleanupExpiredStagedUploads();
     } catch (err) {
       console.error('File retention cleanup error:', err);
     }
@@ -430,6 +472,242 @@ async function startServer() {
     });
   });
 
+  // =========================================================================
+  // LARGE FILE CHUNKED UPLOAD (UP TO 1 GB) & GOOGLE DRIVE SERVER STREAMING
+  // =========================================================================
+
+  app.post('/api/uploads/init', (req, res) => {
+    const originalName = String(req.body?.fileName || '').trim().slice(0, 180);
+    const mimeType = String(req.body?.mimeType || 'application/octet-stream').trim();
+    const totalSize = Number(req.body?.totalSize || 0);
+
+    if (!originalName) {
+      return res.status(400).json({ error: 'fileName is required.' });
+    }
+    const ext = path.extname(originalName).toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return res.status(400).json({
+        error: `Unsupported file type "${ext}". Allowed: PDF, Word, Excel, PowerPoint, JPG, PNG, WEBP.`,
+      });
+    }
+    if (!Number.isFinite(totalSize) || totalSize <= 0 || totalSize > MAX_UPLOAD_BYTES) {
+      return res.status(400).json({
+        error: 'File size must be greater than 0 bytes and up to 1 GB.',
+      });
+    }
+
+    const uploadId = crypto.randomBytes(16).toString('hex');
+    const storedFileName = `${Date.now()}_${crypto.randomUUID()}${ext}`;
+    const diskPath = path.join(UPLOADS_DIR, storedFileName);
+    fs.writeFileSync(diskPath, Buffer.alloc(0));
+
+    stagedUploads.set(uploadId, {
+      id: uploadId,
+      originalName,
+      storedFileName,
+      diskPath,
+      mimeType: ALLOWED_MIMES.has(mimeType) ? mimeType : 'application/octet-stream',
+      expectedSize: totalSize,
+      receivedBytes: 0,
+      ready: false,
+      createdAt: Date.now(),
+    });
+
+    return res.status(201).json({
+      uploadId,
+      chunkSize: UPLOAD_CHUNK_BYTES,
+      maxFileBytes: MAX_UPLOAD_BYTES,
+    });
+  });
+
+  app.post(
+    '/api/uploads/:uploadId/chunk',
+    express.raw({ type: 'application/octet-stream', limit: '12mb' }),
+    async (req, res) => {
+      const uploadId = String(req.params.uploadId || '');
+      if (!/^[a-f0-9]{32}$/.test(uploadId)) {
+        return res.status(400).json({ error: 'Invalid uploadId.' });
+      }
+      const rec = stagedUploads.get(uploadId);
+      if (!rec || rec.ready) {
+        return res.status(404).json({ error: 'Upload session not found or already completed.' });
+      }
+      const chunk = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (chunk.length === 0) {
+        return res.status(400).json({ error: 'Empty chunk received.' });
+      }
+      if (rec.receivedBytes + chunk.length > MAX_UPLOAD_BYTES) {
+        purgeStagedUpload(uploadId, true);
+        return res.status(413).json({ error: 'File exceeds maximum 1 GB upload limit.' });
+      }
+      try {
+        await fs.promises.appendFile(rec.diskPath, chunk);
+        rec.receivedBytes += chunk.length;
+        return res.json({
+          ok: true,
+          uploadId,
+          receivedBytes: rec.receivedBytes,
+          expectedSize: rec.expectedSize,
+        });
+      } catch (err) {
+        purgeStagedUpload(uploadId, true);
+        return res.status(500).json({
+          error: (err as Error).message || 'Failed to write upload chunk.',
+        });
+      }
+    }
+  );
+
+  app.post('/api/uploads/:uploadId/complete', (req, res) => {
+    const uploadId = String(req.params.uploadId || '');
+    if (!/^[a-f0-9]{32}$/.test(uploadId)) {
+      return res.status(400).json({ error: 'Invalid uploadId.' });
+    }
+    const rec = stagedUploads.get(uploadId);
+    if (!rec) {
+      return res.status(404).json({ error: 'Upload session not found.' });
+    }
+    if (rec.receivedBytes <= 0 || !fs.existsSync(rec.diskPath)) {
+      purgeStagedUpload(uploadId, true);
+      return res.status(400).json({ error: 'No uploaded bytes received for this file.' });
+    }
+    rec.ready = true;
+    return res.json({
+      stagedUploadId: rec.id,
+      originalName: rec.originalName,
+      mimeType: rec.mimeType,
+      sizeBytes: rec.receivedBytes,
+    });
+  });
+
+  // Stream a Google Drive file (up to 1 GB) directly to disk using client's Google OAuth Bearer token
+  app.post('/api/drive/import', async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    if (!authHeader.startsWith('Bearer ') || authHeader.length < 20) {
+      return res.status(401).json({ error: 'Google Drive authorization token is required.' });
+    }
+    const fileId = String(req.body?.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{5,120}$/.test(fileId)) {
+      return res.status(400).json({ error: 'Invalid Google Drive fileId.' });
+    }
+    const rawName = String(req.body?.fileName || 'drive-document.pdf').trim().slice(0, 170);
+    const sourceMime = String(req.body?.mimeType || 'application/octet-stream').trim();
+
+    const isGoogleWorkspaceDoc =
+      sourceMime === 'application/vnd.google-apps.document' ||
+      sourceMime === 'application/vnd.google-apps.spreadsheet' ||
+      sourceMime === 'application/vnd.google-apps.presentation';
+
+    const finalName = isGoogleWorkspaceDoc
+      ? rawName.toLowerCase().endsWith('.pdf')
+        ? rawName
+        : `${rawName}.pdf`
+      : rawName;
+    const ext = path.extname(finalName).toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return res.status(400).json({
+        error: `Unsupported Drive file type "${ext}". Allowed: PDF, Google Docs/Sheets/Slides, Word, Excel, PowerPoint, JPG, PNG, WEBP.`,
+      });
+    }
+
+    const downloadUrl = isGoogleWorkspaceDoc
+      ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=application/pdf`
+      : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+
+    const uploadId = crypto.randomBytes(16).toString('hex');
+    const storedFileName = `${Date.now()}_${crypto.randomUUID()}${ext}`;
+    const diskPath = path.join(UPLOADS_DIR, storedFileName);
+
+    try {
+      const driveRes = await fetch(downloadUrl, {
+        headers: { Authorization: authHeader },
+      });
+      if (!driveRes.ok || !driveRes.body) {
+        return res.status(driveRes.status === 401 ? 401 : 400).json({
+          error: `Google Drive download failed (HTTP ${driveRes.status}). Please re-sign in with Google and try again.`,
+        });
+      }
+
+      const contentLengthHeader = Number(driveRes.headers.get('content-length') || 0);
+      if (contentLengthHeader > MAX_UPLOAD_BYTES) {
+        return res.status(413).json({ error: 'Google Drive file exceeds the 1 GB limit.' });
+      }
+
+      const writeStream = fs.createWriteStream(diskPath);
+      const reader = driveRes.body.getReader();
+      let receivedBytes = 0;
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          receivedBytes += value.byteLength;
+          if (receivedBytes > MAX_UPLOAD_BYTES) {
+            writeStream.destroy();
+            if (fs.existsSync(diskPath)) fs.unlinkSync(diskPath);
+            return res.status(413).json({ error: 'Google Drive file exceeds the 1 GB limit.' });
+          }
+          if (!writeStream.write(Buffer.from(value))) {
+            await new Promise<void>((resolve, reject) => {
+              writeStream.once('drain', resolve);
+              writeStream.once('error', reject);
+            });
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          writeStream.end(() => resolve());
+          writeStream.once('error', reject);
+        });
+      } catch (streamErr) {
+        writeStream.destroy();
+        if (fs.existsSync(diskPath)) fs.unlinkSync(diskPath);
+        throw streamErr;
+      }
+
+      if (receivedBytes <= 0) {
+        if (fs.existsSync(diskPath)) fs.unlinkSync(diskPath);
+        return res.status(400).json({ error: 'Downloaded Google Drive file was empty.' });
+      }
+
+      const resolvedMime = isGoogleWorkspaceDoc
+        ? 'application/pdf'
+        : ALLOWED_MIMES.has(sourceMime)
+          ? sourceMime
+          : 'application/octet-stream';
+
+      stagedUploads.set(uploadId, {
+        id: uploadId,
+        originalName: finalName,
+        storedFileName,
+        diskPath,
+        mimeType: resolvedMime,
+        expectedSize: receivedBytes,
+        receivedBytes,
+        ready: true,
+        createdAt: Date.now(),
+      });
+
+      return res.json({
+        stagedUploadId: uploadId,
+        originalName: finalName,
+        mimeType: resolvedMime,
+        sizeBytes: receivedBytes,
+      });
+    } catch (err) {
+      if (fs.existsSync(diskPath)) {
+        try {
+          fs.unlinkSync(diskPath);
+        } catch {
+          // ignore
+        }
+      }
+      return res.status(500).json({
+        error: (err as Error).message || 'Could not stream file from Google Drive.',
+      });
+    }
+  });
+
   app.post('/api/orders', (req, res) => {
     upload.array('files', 20)(req, res, (uploadErr) => {
       if (uploadErr) {
@@ -457,13 +735,14 @@ async function startServer() {
 
         const meta = JSON.parse(metadataRaw) as {
           branchId: string;
-          customerName: string;
-          customerPhone: string;
+          customerName?: string;
+          customerPhone?: string;
           customerEmail?: string;
           promoCode?: string;
           items: Array<{
             clientId: string;
             totalPages: number;
+            stagedUploadId?: string;
             settings: PrintDocumentSettings;
           }>;
         };
@@ -481,11 +760,53 @@ async function startServer() {
         const customerPhone = String(meta.customerPhone || '').replace(/[^\d+\s-]/g, '').trim().slice(0, 20);
         const customerEmail = String(meta.customerEmail || '').trim().slice(0, 100);
 
-        if (uploadedFiles.length === 0 || !Array.isArray(meta.items) || meta.items.length !== uploadedFiles.length) {
+        if (!Array.isArray(meta.items) || meta.items.length === 0) {
           cleanupUploadedOnError();
           return res.status(400).json({
-            error: 'Each uploaded document must include matching print settings.',
+            error: 'At least one uploaded document with print settings is required.',
           });
+        }
+
+        const resolvedSources: Array<{
+          originalName: string;
+          storedFileName: string;
+          mimeType: string;
+          sizeBytes: number;
+          stagedIdToConsume?: string;
+        }> = [];
+        let multipartIdx = 0;
+
+        for (const itemMeta of meta.items) {
+          if (itemMeta.stagedUploadId) {
+            const staged = stagedUploads.get(itemMeta.stagedUploadId);
+            if (!staged || !staged.ready || !fs.existsSync(staged.diskPath)) {
+              cleanupUploadedOnError();
+              return res.status(400).json({
+                error: 'One of the large/Google Drive uploaded files expired. Please re-attach it.',
+              });
+            }
+            resolvedSources.push({
+              originalName: staged.originalName,
+              storedFileName: staged.storedFileName,
+              mimeType: staged.mimeType,
+              sizeBytes: staged.receivedBytes,
+              stagedIdToConsume: staged.id,
+            });
+          } else {
+            const file = uploadedFiles[multipartIdx++];
+            if (!file) {
+              cleanupUploadedOnError();
+              return res.status(400).json({
+                error: 'Each uploaded document must include matching print settings.',
+              });
+            }
+            resolvedSources.push({
+              originalName: file.originalname,
+              storedFileName: path.basename(file.filename),
+              mimeType: file.mimetype,
+              sizeBytes: file.size,
+            });
+          }
         }
 
         // Snapshot current pricing rule immutably for this order
@@ -493,8 +814,8 @@ async function startServer() {
         const docItems: OrderDocumentItem[] = [];
         const quotes = [];
 
-        for (let i = 0; i < uploadedFiles.length; i++) {
-          const file = uploadedFiles[i];
+        for (let i = 0; i < meta.items.length; i++) {
+          const srcFile = resolvedSources[i];
           const itemMeta = meta.items[i];
           const totalPages = Math.max(1, Math.min(2000, Math.floor(Number(itemMeta.totalPages) || 1)));
           const s = itemMeta.settings;
@@ -519,17 +840,17 @@ async function startServer() {
           if (quote.rangeError) {
             cleanupUploadedOnError();
             return res.status(400).json({
-              error: `Document "${file.originalname}": ${quote.rangeError}`,
+              error: `Document "${srcFile.originalName}": ${quote.rangeError}`,
             });
           }
           quotes.push(quote);
 
           docItems.push({
             id: crypto.randomUUID(),
-            originalName: file.originalname.slice(0, 180),
-            storedFileName: path.basename(file.filename),
-            mimeType: file.mimetype,
-            sizeBytes: file.size,
+            originalName: srcFile.originalName.slice(0, 180),
+            storedFileName: srcFile.storedFileName,
+            mimeType: srcFile.mimeType,
+            sizeBytes: srcFile.sizeBytes,
             totalPages,
             selectedPagesCount: quote.selectedPagesCount,
             effectiveSheets: quote.totalPhysicalSheets,
@@ -543,6 +864,13 @@ async function startServer() {
             quotedLineTotal: quote.lineTotal,
             fileDeletedAt: null,
           });
+        }
+
+        // Release staged map handles (files now belong to the saved order)
+        for (const src of resolvedSources) {
+          if (src.stagedIdToConsume) {
+            stagedUploads.delete(src.stagedIdToConsume);
+          }
         }
 
         // Validate optional promo code strictly against active shop promotions
@@ -1638,9 +1966,15 @@ async function startServer() {
   // VITE MIDDLEWARE (DEV) OR STATIC DIST (PROD)
   // =========================================================================
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1652,7 +1986,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`KB Smart Print Server listening on http://0.0.0.0:${PORT}`);
   });
 }

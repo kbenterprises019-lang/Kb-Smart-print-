@@ -25,8 +25,34 @@ export interface InspectedDocument {
   imageUrl?: string;
 }
 
+const MAX_IN_MEMORY_INSPECT_BYTES = 50 * 1024 * 1024; // 50 MB browser RAM safety guard
+
 export async function inspectUploadedFile(file: File): Promise<InspectedDocument> {
   const lower = file.name.toLowerCase();
+
+  // For large files (50 MB – 1 GB), avoid loading the entire file into browser RAM for JS parsing.
+  if (file.size > MAX_IN_MEMORY_INSPECT_BYTES) {
+    const kind: InspectedDocument['kind'] =
+      lower.endsWith('.pdf') || file.type === 'application/pdf'
+        ? 'pdf'
+        : file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/.test(lower)
+          ? 'image'
+          : lower.endsWith('.docx') || lower.endsWith('.doc')
+            ? 'word'
+            : lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')
+              ? 'excel'
+              : lower.endsWith('.pptx') || lower.endsWith('.ppt')
+                ? 'powerpoint'
+                : 'other';
+    return {
+      kind,
+      totalPages: 1,
+      detectedOrientation: kind === 'powerpoint' ? 'landscape' : 'portrait',
+      previewTextLines: [
+        `Large file (${(file.size / (1024 * 1024)).toFixed(1)} MB) ready for 1 GB chunked upload. Please verify page count before checkout.`,
+      ],
+    };
+  }
 
   // 1. PDF inspection with exact page count and page-1 orientation
   if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
