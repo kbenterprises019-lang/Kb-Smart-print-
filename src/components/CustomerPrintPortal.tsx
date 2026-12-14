@@ -1,0 +1,1545 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Copy,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  MapPin,
+  MessageCircle,
+  Monitor,
+  Presentation,
+  Printer,
+  QrCode,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Upload,
+  Wrench,
+} from 'lucide-react';
+import QRCode from 'qrcode';
+import { calculateDocumentQuote, calculateOrderTotals, formatINR } from '../shared/pricing';
+import type {
+  DuplexEdge,
+  PageOrientation,
+  PagesPerSheet,
+  PaymentGatewaySettings,
+  PricingRule,
+  PrintDocumentSettings,
+  PrintOrder,
+  PromotionBanner,
+  PublicBranch,
+} from '../shared/types';
+import { type InspectedDocument, inspectUploadedFile } from '../utils/documentInspector';
+import { AppDownloadModal } from './AppDownloadModal';
+import { BranchQrModal } from './BranchQrModal';
+import { DocumentPreviewModal } from './DocumentPreviewModal';
+import { PWAInstallButton } from './PWAInstallButton';
+import { PromotionsView } from './PromotionsView';
+
+interface QueuedLocalDoc {
+  clientId: string;
+  file: File;
+  inspection: InspectedDocument;
+  totalPages: number;
+  settings: PrintDocumentSettings;
+}
+
+interface CustomerPrintPortalProps {
+  branches: PublicBranch[];
+  selectedBranchId: string;
+  onSelectBranch: (branchId: string) => void;
+  pricing: PricingRule;
+  promotions: PromotionBanner[];
+  paymentSettings: PaymentGatewaySettings;
+  incomingShareId?: string | null;
+  onShareConsumed?: () => void;
+  onOpenFreeTools?: () => void;
+  onOpenAdmin?: () => void;
+  onOrderCreatedNavigateTrack: (orderId: string) => void;
+}
+
+const BwIndicator: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 20 20" className={`${className} shrink-0`} aria-hidden="true">
+    <circle cx="10" cy="10" r="8.5" fill="#ffffff" stroke="#0f172a" strokeWidth="2" />
+    <path d="M10 1.5 A8.5 8.5 0 0 0 10 18.5 Z" fill="#0f172a" />
+  </svg>
+);
+
+const ColorIndicator: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 20 20" className={`${className} shrink-0`} aria-hidden="true">
+    <rect x="1.5" y="1.5" width="7.5" height="7.5" rx="2" fill="#06b6d4" />
+    <rect x="11" y="1.5" width="7.5" height="7.5" rx="2" fill="#ec4899" />
+    <rect x="1.5" y="11" width="7.5" height="7.5" rx="2" fill="#f59e0b" />
+    <rect x="11" y="11" width="7.5" height="7.5" rx="2" fill="#2563eb" />
+  </svg>
+);
+
+export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
+  branches,
+  selectedBranchId,
+  onSelectBranch,
+  pricing,
+  promotions,
+  paymentSettings,
+  incomingShareId,
+  onShareConsumed,
+  onOpenFreeTools,
+  onOpenAdmin,
+  onOrderCreatedNavigateTrack,
+}) => {
+  const bwFileInputRef = useRef<HTMLInputElement | null>(null);
+  const colorFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [docs, setDocs] = useState<QueuedLocalDoc[]>([]);
+  const [draggingSection, setDraggingSection] = useState<'bw' | 'color' | null>(null);
+  const [inspectingSection, setInspectingSection] = useState<'bw' | 'color' | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [showBranchModal, setShowBranchModal] = useState(false);
+  const [showAppModal, setShowAppModal] = useState(false);
+  const [sharedFiles, setSharedFiles] = useState<File[]>([]);
+  const [loadingSharedFiles, setLoadingSharedFiles] = useState(false);
+
+  // Checkout state
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+
+  // Created order payment panel
+  const [createdOrder, setCreatedOrder] = useState<PrintOrder | null>(null);
+  const [createdUpiUri, setCreatedUpiUri] = useState<string>('');
+  const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
+  const [utrInput, setUtrInput] = useState('');
+  const [utrMessage, setUtrMessage] = useState<string | null>(null);
+  const [utrError, setUtrError] = useState<string | null>(null);
+  const [submittingUtr, setSubmittingUtr] = useState(false);
+  const [copiedVpa, setCopiedVpa] = useState(false);
+
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === selectedBranchId) || branches[0],
+    [branches, selectedBranchId]
+  );
+
+  useEffect(() => {
+    if (!createdUpiUri) return;
+    QRCode.toDataURL(createdUpiUri, { width: 260, margin: 1 })
+      .then(setUpiQrDataUrl)
+      .catch(() => setUpiQrDataUrl(''));
+  }, [createdUpiUri]);
+
+  // Automatically pick up files shared directly from WhatsApp / Android Share Sheet
+  useEffect(() => {
+    if (!incomingShareId) return;
+    let cancelled = false;
+    setLoadingSharedFiles(true);
+
+    (async () => {
+      try {
+        const metaRes = await fetch(`/api/share-target/${encodeURIComponent(incomingShareId)}`);
+        if (!metaRes.ok) return;
+        const meta = (await metaRes.json()) as {
+          files: Array<{ index: number; name: string; mimeType: string }>;
+        };
+        const fetched: File[] = [];
+        for (const f of meta.files || []) {
+          const blobRes = await fetch(
+            `/api/share-target/${encodeURIComponent(incomingShareId)}/${f.index}`
+          );
+          if (!blobRes.ok) continue;
+          const blob = await blobRes.blob();
+          fetched.push(new File([blob], f.name, { type: f.mimeType || blob.type }));
+        }
+        if (!cancelled && fetched.length > 0) {
+          setSharedFiles(fetched);
+        }
+      } catch {
+        // ignore transient share error
+      } finally {
+        fetch(`/api/share-target/${encodeURIComponent(incomingShareId)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+        if (!cancelled) {
+          setLoadingSharedFiles(false);
+          onShareConsumed?.();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [incomingShareId, onShareConsumed]);
+
+  const activePromoDiscount = useMemo(() => {
+    const code = promoCodeInput.trim().toUpperCase();
+    if (!code) return 0;
+    const found = promotions.find(
+      (p) => p.isActive && p.discountCode && p.discountCode.toUpperCase() === code
+    );
+    return found ? found.discountPercent : 0;
+  }, [promoCodeInput, promotions]);
+
+  const docsWithQuotes = useMemo(
+    () =>
+      docs.map((doc) => ({
+        doc,
+        quote: calculateDocumentQuote(doc.totalPages, doc.settings, pricing),
+      })),
+    [docs, pricing]
+  );
+
+  const docQuotes = useMemo(() => docsWithQuotes.map((item) => item.quote), [docsWithQuotes]);
+
+  const bwItems = useMemo(
+    () => docsWithQuotes.filter((item) => item.doc.settings.colorMode === 'bw'),
+    [docsWithQuotes]
+  );
+
+  const colorItems = useMemo(
+    () => docsWithQuotes.filter((item) => item.doc.settings.colorMode === 'color'),
+    [docsWithQuotes]
+  );
+
+  const bwSummary = useMemo(
+    () => ({
+      count: bwItems.length,
+      pages: bwItems.reduce((acc, item) => acc + item.quote.totalImpressions, 0),
+      subtotal: Number(bwItems.reduce((acc, item) => acc + item.quote.lineTotal, 0).toFixed(2)),
+    }),
+    [bwItems]
+  );
+
+  const colorSummary = useMemo(
+    () => ({
+      count: colorItems.length,
+      pages: colorItems.reduce((acc, item) => acc + item.quote.totalImpressions, 0),
+      subtotal: Number(colorItems.reduce((acc, item) => acc + item.quote.lineTotal, 0).toFixed(2)),
+    }),
+    [colorItems]
+  );
+
+  const totals = useMemo(
+    () => calculateOrderTotals(docQuotes, pricing, activePromoDiscount),
+    [docQuotes, pricing, activePromoDiscount]
+  );
+
+  const handleFilesSelected = async (
+    fileList: FileList | File[],
+    targetColorMode: 'bw' | 'color'
+  ) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const allowed = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|jpg|jpeg|png|webp)$/i;
+    const rejected = files.filter((f) => !allowed.test(f.name) || f.size > 25 * 1024 * 1024);
+    if (rejected.length > 0) {
+      setUploadError(
+        `Skipped unsupported or >25MB file(s): ${rejected.map((f) => f.name).join(', ')}`
+      );
+    } else {
+      setUploadError(null);
+    }
+
+    const valid = files.filter((f) => allowed.test(f.name) && f.size <= 25 * 1024 * 1024);
+    if (valid.length === 0) return;
+
+    setInspectingSection(targetColorMode);
+    try {
+      const inspectedList: QueuedLocalDoc[] = [];
+      for (const file of valid) {
+        const inspection = await inspectUploadedFile(file);
+        inspectedList.push({
+          clientId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          inspection,
+          totalPages: inspection.totalPages,
+          settings: {
+            paperSize: 'A4',
+            colorMode: targetColorMode,
+            sides: inspection.totalPages > 1 && inspection.kind !== 'image' ? 'double' : 'single',
+            orientation: 'auto',
+            detectedOrientation: inspection.detectedOrientation,
+            duplexEdge: 'auto',
+            copies: 1,
+            pageRange: 'all',
+            pagesPerSheet: 1,
+          },
+        });
+      }
+      setDocs((prev) => [...prev, ...inspectedList].slice(0, 20));
+    } finally {
+      setInspectingSection(null);
+    }
+  };
+
+  const updateDocSettings = (clientId: string, patch: Partial<PrintDocumentSettings>) => {
+    setDocs((prev) =>
+      prev.map((d) =>
+        d.clientId === clientId ? { ...d, settings: { ...d.settings, ...patch } } : d
+      )
+    );
+  };
+
+  const bulkSidesState = useMemo<'single' | 'double' | 'mixed'>(() => {
+    if (docs.length === 0) return 'single';
+    if (docs.every((d) => d.settings.sides === 'single')) return 'single';
+    if (docs.every((d) => d.settings.sides === 'double')) return 'double';
+    return 'mixed';
+  }, [docs]);
+
+  const applySidesToAllDocs = (sides: 'single' | 'double') => {
+    setDocs((prev) =>
+      prev.map((d) => ({
+        ...d,
+        settings: { ...d.settings, sides },
+      }))
+    );
+  };
+
+  const updateDocPageCount = (clientId: string, pages: number) => {
+    const safe = Math.max(1, Math.min(2000, Math.floor(pages || 1)));
+    setDocs((prev) =>
+      prev.map((d) => (d.clientId === clientId ? { ...d, totalPages: safe } : d))
+    );
+  };
+
+  const removeDoc = (clientId: string) => {
+    setDocs((prev) => {
+      const target = prev.find((d) => d.clientId === clientId);
+      if (target?.inspection.imageUrl) {
+        URL.revokeObjectURL(target.inspection.imageUrl);
+      }
+      return prev.filter((d) => d.clientId !== clientId);
+    });
+  };
+
+  const handleCheckoutSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBranch) return;
+    if (docs.length === 0) {
+      setUploadError('Please upload at least one document to print.');
+      return;
+    }
+    const invalidRange = docQuotes.find((q) => q.rangeError);
+    if (invalidRange) {
+      setUploadError(invalidRange.rangeError);
+      return;
+    }
+
+    setUploadError(null);
+    setSubmittingOrder(true);
+    try {
+      const formData = new FormData();
+      for (const item of docs) {
+        formData.append('files', item.file);
+      }
+      formData.append(
+        'metadata',
+        JSON.stringify({
+          branchId: selectedBranch.id,
+          promoCode: promoCodeInput.trim(),
+          items: docs.map((d) => ({
+            clientId: d.clientId,
+            totalPages: d.totalPages,
+            settings: d.settings,
+          })),
+        })
+      );
+
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not create print order.');
+      }
+
+      setCreatedOrder(data.order);
+      setCreatedUpiUri(data.upiUri);
+      setUtrInput('');
+      setUtrMessage(null);
+      setUtrError(null);
+      setDocs([]);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Order creation failed.');
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleUtrSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createdOrder) return;
+    setSubmittingUtr(true);
+    setUtrError(null);
+    setUtrMessage(null);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(createdOrder.id)}/submit-utr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ utr: utrInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not submit UTR reference.');
+      setCreatedOrder(data.order);
+      setUtrMessage(data.message);
+    } catch (err) {
+      setUtrError(err instanceof Error ? err.message : 'Unable to submit UTR.');
+    } finally {
+      setSubmittingUtr(false);
+    }
+  };
+
+  const previewTarget = useMemo(() => {
+    if (!previewDocId) return null;
+    const idx = docs.findIndex((d) => d.clientId === previewDocId);
+    if (idx === -1) return null;
+    return { doc: docs[idx], quote: docQuotes[idx] };
+  }, [previewDocId, docs, docQuotes]);
+
+  const getFileIcon = (kind: InspectedDocument['kind']) => {
+    if (kind === 'image') return <ImageIcon className="w-5 h-5 text-blue-600" />;
+    if (kind === 'excel') return <FileSpreadsheet className="w-5 h-5 text-emerald-700" />;
+    if (kind === 'powerpoint') return <Presentation className="w-5 h-5 text-amber-700" />;
+    return <FileText className="w-5 h-5 text-slate-700" />;
+  };
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6 space-y-8">
+      {/* Workspace Toolbar: Branch Selector, Printer Capabilities, and PWA Install */}
+      <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
+            <span className="font-mono font-semibold text-blue-700">
+              {selectedBranch?.code || 'KB-MAIN'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1">
+              <MapPin className="w-3.5 h-3.5" />
+              {selectedBranch?.name || 'KB Smart Print'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                selectedBranch?.agentStatus === 'online'
+                  ? 'font-medium text-emerald-700'
+                  : 'font-medium text-amber-700'
+              }
+            >
+              {selectedBranch?.agentStatus === 'online'
+                ? 'Shop Print Agent Online'
+                : 'Shop PC Offline — 24/7 Cloud Queue Active'}
+            </span>
+          </div>
+          <h1 className="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Smart Document Printing
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 max-w-2xl">
+            Upload PDF, Word, Excel, PowerPoint, or images, set individual print options for each
+            file, pay once via verified UPI, and track your print queue live.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowBranchModal(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors min-h-[40px] whitespace-nowrap"
+          >
+            <QrCode className="w-4 h-4 text-blue-600" />
+            Branch &amp; QR
+          </button>
+          <PWAInstallButton
+            branchCode={selectedBranch?.code}
+            branchName={selectedBranch?.name}
+            onOpenFreeTools={onOpenFreeTools}
+            onOpenAdminWindowsSetup={onOpenAdmin}
+          />
+          {onOpenFreeTools && (
+            <button
+              type="button"
+              onClick={onOpenFreeTools}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors min-h-[40px] whitespace-nowrap"
+            >
+              <Wrench className="w-3.5 h-3.5 text-blue-600" />
+              Free Tools
+            </button>
+          )}
+          {onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors min-h-[40px] whitespace-nowrap"
+            >
+              <Monitor className="w-3.5 h-3.5 text-slate-700" />
+              PC &amp; Printer Setup
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Incoming WhatsApp / Android Share Target Files Banner */}
+      {(loadingSharedFiles || sharedFiles.length > 0) && (
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <MessageCircle className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                {loadingSharedFiles
+                  ? 'Importing files shared from WhatsApp…'
+                  : `${sharedFiles.length} file(s) received from WhatsApp / Share`}
+              </h2>
+              {sharedFiles.length > 0 && (
+                <p className="mt-0.5 text-xs text-slate-700">
+                  {sharedFiles.map((f) => f.name).join(', ')} — choose how you want to print them:
+                </p>
+              )}
+            </div>
+          </div>
+
+          {sharedFiles.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  const files = sharedFiles;
+                  setSharedFiles([]);
+                  await handleFilesSelected(files, 'bw');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 min-h-[38px]"
+              >
+                <BwIndicator className="w-3.5 h-3.5" />
+                Add to Black &amp; White
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const files = sharedFiles;
+                  setSharedFiles([]);
+                  await handleFilesSelected(files, 'color');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 min-h-[38px]"
+              >
+                <ColorIndicator className="w-3.5 h-3.5" />
+                Add to Colour
+              </button>
+              <button
+                type="button"
+                onClick={() => setSharedFiles([])}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 min-h-[38px]"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Offline Queue Reassurance Notice */}
+      {selectedBranch && selectedBranch.agentStatus === 'offline' && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-900 flex items-start gap-3">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
+          <div>
+            <strong className="font-semibold">Shop computer is currently offline.</strong> You can
+            still upload documents and place your order 24/7. Once payment is verified, your order
+            stays safely queued in the cloud and prints automatically when{' '}
+            {selectedBranch.name} reconnects.
+          </div>
+        </div>
+      )}
+
+      {/* Created Order Verified UPI Payment Section */}
+      {createdOrder && (
+        <section className="rounded-2xl border border-blue-200 bg-white p-6 sm:p-8 shadow-xs">
+          <div className="flex flex-col lg:flex-row gap-8 justify-between">
+            <div className="space-y-4 max-w-xl">
+              <div className="flex items-center gap-2 text-emerald-700 text-sm font-semibold">
+                <CheckCircle2 className="w-5 h-5" />
+                <span>Order Created — Awaiting Verified UPI Payment</span>
+              </div>
+
+              <div>
+                <p className="text-xs text-slate-500">Unique Order ID</p>
+                <p className="mt-0.5 text-2xl font-mono font-bold text-slate-900 tabular-nums">
+                  {createdOrder.id}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border-y border-slate-200 py-4 text-sm">
+                <div>
+                  <p className="text-xs text-slate-500">Total Payable</p>
+                  <p className="mt-0.5 font-mono font-bold text-slate-900 tabular-nums">
+                    {formatINR(createdOrder.totalAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Documents</p>
+                  <p className="mt-0.5 font-semibold text-slate-900 tabular-nums">
+                    {createdOrder.documents.length} file(s)
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Pickup Branch</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">{createdOrder.branchName}</p>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-sm text-slate-700">
+                <p>
+                  Pay <strong className="font-mono tabular-nums">{formatINR(createdOrder.totalAmount)}</strong>{' '}
+                  via Google Pay, PhonePe, Paytm, or BHIM UPI to:
+                </p>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">{paymentSettings.bankName}</p>
+                    <p className="font-mono text-sm font-semibold text-slate-900 truncate">
+                      {createdOrder.payment.upiVpa}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdOrder.payment.upiVpa);
+                      setCopiedVpa(true);
+                      window.setTimeout(() => setCopiedVpa(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {copiedVpa ? 'Copied' : 'Copy UPI ID'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 space-y-1.5">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <ShieldCheck className="w-4 h-4 text-blue-600" />
+                  <span>Verified Payment Release Policy</span>
+                </div>
+                <p>
+                  Jobs are never released based solely on screenshots or unverified claims. After
+                  paying via UPI, submit your 12-digit UTR/Transaction Reference below for instant
+                  gateway or Kotak Bank / Google Pay Business verification.
+                </p>
+              </div>
+
+              <form onSubmit={handleUtrSubmit} className="space-y-3">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Submit UPI Transaction Reference / UTR (for bank verification)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    minLength={8}
+                    value={utrInput}
+                    onChange={(e) => setUtrInput(e.target.value)}
+                    placeholder="Enter 12-digit UPI UTR / RRN"
+                    className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingUtr}
+                    className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                  >
+                    {submittingUtr ? 'Submitting…' : 'Submit UTR'}
+                  </button>
+                </div>
+                {utrMessage && <p className="text-xs font-medium text-emerald-700">{utrMessage}</p>}
+                {utrError && <p className="text-xs font-medium text-red-600">{utrError}</p>}
+              </form>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => onOrderCreatedNavigateTrack(createdOrder.id)}
+                  className="rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors"
+                >
+                  Track Order {createdOrder.id}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatedOrder(null)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  Start Another Print Order
+                </button>
+              </div>
+            </div>
+
+            {/* Scannable UPI QR */}
+            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-6 lg:w-72 shrink-0">
+              <p className="text-xs font-semibold text-slate-700">Scan &amp; Pay with Any UPI App</p>
+              {upiQrDataUrl ? (
+                <img
+                  src={upiQrDataUrl}
+                  alt="UPI Payment QR Code"
+                  className="mt-3 w-52 h-52 rounded-xl border border-slate-200 bg-white p-2"
+                />
+              ) : (
+                <div className="mt-3 w-52 h-52 rounded-xl border border-slate-200 bg-white flex items-center justify-center text-xs text-slate-400">
+                  Generating QR…
+                </div>
+              )}
+              <p className="mt-3 text-center text-xs text-slate-500">
+                Order Ref: <span className="font-mono text-slate-800">{createdOrder.id}</span>
+              </p>
+              <a
+                href={createdUpiUri}
+                className="mt-3 w-full text-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 sm:hidden"
+              >
+                Open UPI App on Mobile
+              </a>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Main Smart Print Workspace: Side-by-Side Black & White and Colour Sections */}
+      <div className="space-y-6">
+        {uploadError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+            {uploadError}
+          </div>
+        )}
+
+          {/* Single Top Control for Double-Sided / Single-Sided across Multiple Documents */}
+          {docs.length > 1 && (
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/60 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Print Sides for All {docs.length} Documents
+                  </h3>
+                  {bulkSidesState === 'mixed' && (
+                    <span className="text-xs font-medium text-slate-500">· Mixed</span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Apply Single-Sided or Double-Sided printing to all selected files at once.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white border border-slate-200 shrink-0 sm:w-72">
+                <button
+                  type="button"
+                  onClick={() => applySidesToAllDocs('single')}
+                  className={`rounded-lg py-2 px-3 text-xs font-semibold transition-colors min-h-[38px] ${
+                    bulkSidesState === 'single'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Single-Sided
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySidesToAllDocs('double')}
+                  className={`rounded-lg py-2 px-3 text-xs font-semibold transition-colors min-h-[38px] ${
+                    bulkSidesState === 'double'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Double-Sided
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Hidden File Inputs for Each Section */}
+          <input
+            ref={bwFileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp"
+            onChange={(e) => {
+              if (e.target.files) handleFilesSelected(e.target.files, 'bw');
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+          <input
+            ref={colorFileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp"
+            onChange={(e) => {
+              if (e.target.files) handleFilesSelected(e.target.files, 'color');
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+
+          {/* Side-by-Side Black & White and Colour Printing Sections */}
+          <div
+            className={
+              docs.length === 0
+                ? 'grid grid-cols-2 gap-3 sm:gap-6 items-start'
+                : 'grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-6 items-start'
+            }
+          >
+            {(
+              [
+                {
+                  mode: 'bw' as const,
+                  title: 'Black & White',
+                  subtitle: 'Canon imageRUNNER ADVANCE 6575 III · A4 & A3',
+                  items: bwItems,
+                  summary: bwSummary,
+                  inputRef: bwFileInputRef,
+                },
+                {
+                  mode: 'color' as const,
+                  title: 'Colour Printing',
+                  subtitle: 'Epson L3110 · Vivid A4 Colour & Photos',
+                  items: colorItems,
+                  summary: colorSummary,
+                  inputRef: colorFileInputRef,
+                },
+              ] as const
+            ).map((section) => {
+              const isColor = section.mode === 'color';
+              const isSectionDragging = draggingSection === section.mode;
+              const isSectionInspecting = inspectingSection === section.mode;
+
+              return (
+                <section
+                  key={section.mode}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDraggingSection(section.mode);
+                  }}
+                  onDragLeave={() => setDraggingSection(null)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDraggingSection(null);
+                    if (e.dataTransfer.files) {
+                      handleFilesSelected(e.dataTransfer.files, section.mode);
+                    }
+                  }}
+                  className={`rounded-2xl border bg-white overflow-hidden transition-colors h-full flex flex-col ${
+                    isSectionDragging
+                      ? isColor
+                        ? 'border-blue-600 ring-2 ring-blue-100'
+                        : 'border-slate-900 ring-2 ring-slate-200'
+                      : isColor
+                        ? 'border-blue-200'
+                        : 'border-slate-300'
+                  }`}
+                >
+                  {/* Top Colour Identification Bar */}
+                  <div
+                    className={
+                      isColor
+                        ? 'h-2 w-full bg-gradient-to-r from-cyan-500 via-fuchsia-500 to-amber-400'
+                        : 'h-2 w-full bg-slate-900'
+                    }
+                  />
+
+                  {/* Section Header */}
+                  <div
+                    className={`p-4 sm:px-5 sm:py-4 border-b space-y-3 ${
+                      isColor
+                        ? 'bg-gradient-to-r from-cyan-50/80 via-blue-50/70 to-fuchsia-50/60 border-blue-100'
+                        : 'bg-slate-100/90 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
+                      <div
+                        className={`mt-0.5 w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                          isColor
+                            ? 'bg-white border-blue-200 shadow-xs'
+                            : 'bg-white border-slate-300 shadow-xs'
+                        }`}
+                      >
+                        {isColor ? (
+                          <ColorIndicator className="w-4 h-4 sm:w-5 sm:h-5" />
+                        ) : (
+                          <BwIndicator className="w-4 h-4 sm:w-5 sm:h-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                          <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                            {section.title}
+                          </h2>
+                          <span
+                            className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider px-1.5 sm:px-2 py-0.5 rounded-md ${
+                              isColor ? 'bg-blue-600 text-white' : 'bg-slate-900 text-white'
+                            }`}
+                          >
+                            {isColor ? 'CMYK Colour' : 'B&W'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] sm:text-xs text-slate-600 truncate">
+                          {section.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {section.summary.count > 0 ? (
+                        <div className="font-mono text-xs tabular-nums">
+                          <span className="text-slate-600">
+                            {section.summary.count} {section.summary.count === 1 ? 'file' : 'files'}{' '}
+                            · {section.summary.pages}{' '}
+                            {section.summary.pages === 1 ? 'page' : 'pages'}
+                          </span>
+                          <span className="ml-2 font-bold text-slate-900">
+                            {formatINR(section.summary.subtotal)}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] sm:text-xs text-slate-500">
+                          No files selected yet
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => section.inputRef.current?.click()}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold text-white transition-colors min-h-[38px] whitespace-nowrap ${
+                          isColor
+                            ? 'bg-blue-600 hover:bg-blue-700'
+                            : 'bg-slate-900 hover:bg-slate-800'
+                        }`}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {isSectionInspecting
+                          ? 'Inspecting…'
+                          : section.items.length > 0
+                            ? isColor
+                              ? 'Add Colour'
+                              : 'Add B&W'
+                            : isColor
+                              ? 'Upload Colour'
+                              : 'Upload B&W'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Section Body: Dropzone when empty OR Document Cards */}
+                  <div className="p-3.5 sm:p-5 space-y-4 flex-1">
+                    {section.items.length === 0 ? (
+                      <div
+                        onClick={() => section.inputRef.current?.click()}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            section.inputRef.current?.click();
+                          }
+                        }}
+                        className={`cursor-pointer rounded-xl border-2 border-dashed px-3 sm:px-5 py-8 sm:py-10 text-center transition-colors h-full flex flex-col items-center justify-center ${
+                          isSectionDragging
+                            ? isColor
+                              ? 'border-blue-600 bg-blue-50/70'
+                              : 'border-slate-900 bg-slate-100/80'
+                            : isColor
+                              ? 'border-blue-200 bg-blue-50/20 hover:border-blue-400 hover:bg-blue-50/40'
+                              : 'border-slate-300 bg-slate-50/50 hover:border-slate-500 hover:bg-slate-100/60'
+                        }`}
+                      >
+                        <div className="mb-2.5 w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center shadow-xs">
+                          {isColor ? (
+                            <ColorIndicator className="w-5 h-5" />
+                          ) : (
+                            <BwIndicator className="w-5 h-5" />
+                          )}
+                        </div>
+                        <p className="text-xs sm:text-sm font-semibold text-slate-800">
+                          {isSectionInspecting
+                            ? 'Inspecting files…'
+                            : isColor
+                              ? 'Drop Colour files here or click to upload'
+                              : 'Drop Black & White files here or click to upload'}
+                        </p>
+                        <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
+                          PDF, Word, Excel, PowerPoint, Images (max 25 MB)
+                        </p>
+                      </div>
+                    ) : (
+                      section.items.map(({ doc: item, quote }) => {
+                        const s = item.settings;
+
+                        return (
+                          <article
+                            key={item.clientId}
+                            className={`rounded-xl border border-l-4 bg-white p-4 sm:p-5 space-y-4 ${
+                              isColor
+                                ? 'border-blue-200/80 border-l-blue-600'
+                                : 'border-slate-200 border-l-slate-900'
+                            }`}
+                          >
+                            {/* Header */}
+                            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                <div
+                                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                    isColor ? 'bg-blue-50' : 'bg-slate-100'
+                                  }`}
+                                >
+                                  {getFileIcon(item.inspection.kind)}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    {isColor ? (
+                                      <ColorIndicator className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <BwIndicator className="w-3.5 h-3.5" />
+                                    )}
+                                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                                      {item.file.name}
+                                    </h3>
+                                  </div>
+                                  <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                                    {(item.file.size / 1024 / 1024).toFixed(2)} MB ·{' '}
+                                    {item.totalPages} page(s) · {item.inspection.detectedOrientation}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewDocId(item.clientId)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  Preview
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeDoc(item.clientId)}
+                                  aria-label={`Remove ${item.file.name}`}
+                                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-red-50 hover:text-red-600 min-h-[36px] min-w-[36px]"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Individual Printing Controls Grid */}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                            {/* Paper Size */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Paper Size
+                              </label>
+                              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100">
+                                {(['A4', 'A3'] as const).map((size) => (
+                                  <button
+                                    key={size}
+                                    type="button"
+                                    onClick={() =>
+                                      updateDocSettings(item.clientId, { paperSize: size })
+                                    }
+                                    className={`rounded-md py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                                      s.paperSize === size
+                                        ? 'bg-white text-slate-900 shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    {size}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Color Mode */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Print Colour
+                              </label>
+                              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDocSettings(item.clientId, { colorMode: 'bw' })
+                                  }
+                                  className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                                    s.colorMode === 'bw'
+                                      ? 'bg-slate-900 text-white shadow-xs'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  <BwIndicator className="w-3 h-3" />
+                                  B&amp;W
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDocSettings(item.clientId, { colorMode: 'color' })
+                                  }
+                                  className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                                    s.colorMode === 'color'
+                                      ? 'bg-blue-600 text-white shadow-xs'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  <ColorIndicator className="w-3 h-3" />
+                                  Colour
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Sides */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Print Sides
+                              </label>
+                              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDocSettings(item.clientId, { sides: 'single' })
+                                  }
+                                  className={`rounded-md py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                                    s.sides === 'single'
+                                      ? 'bg-white text-slate-900 shadow-xs'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  Single-Sided
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDocSettings(item.clientId, { sides: 'double' })
+                                  }
+                                  className={`rounded-md py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                                    s.sides === 'double'
+                                      ? 'bg-white text-slate-900 shadow-xs'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  Double-Sided
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Orientation */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Orientation (Auto: {quote.resolvedOrientation})
+                              </label>
+                              <select
+                                value={s.orientation}
+                                onChange={(e) =>
+                                  updateDocSettings(item.clientId, {
+                                    orientation: e.target.value as PageOrientation,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 min-h-[40px]"
+                              >
+                                <option value="auto">
+                                  Automatic ({item.inspection.detectedOrientation})
+                                </option>
+                                <option value="portrait">Portrait</option>
+                                <option value="landscape">Landscape</option>
+                              </select>
+                            </div>
+
+                            {/* Duplex Edge */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Duplex Flip Edge
+                              </label>
+                              <select
+                                disabled={s.sides === 'single'}
+                                value={s.duplexEdge}
+                                onChange={(e) =>
+                                  updateDocSettings(item.clientId, {
+                                    duplexEdge: e.target.value as DuplexEdge,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 min-h-[40px]"
+                              >
+                                <option value="auto">
+                                  Automatic (
+                                  {quote.resolvedDuplexEdge === 'none'
+                                    ? 'N/A'
+                                    : quote.resolvedDuplexEdge}
+                                  )
+                                </option>
+                                <option value="long-edge">Long-Edge (Book Flip)</option>
+                                <option value="short-edge">Short-Edge (Calendar Flip)</option>
+                              </select>
+                            </div>
+
+                            {/* Pages Per Sheet */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Pages Per Sheet
+                              </label>
+                              <select
+                                value={s.pagesPerSheet}
+                                onChange={(e) =>
+                                  updateDocSettings(item.clientId, {
+                                    pagesPerSheet: Number(e.target.value) as PagesPerSheet,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 min-h-[40px]"
+                              >
+                                {[1, 2, 4, 6, 9].map((n) => (
+                                  <option key={n} value={n}>
+                                    {n} {n === 1 ? 'page per sheet' : 'pages per sheet'}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {/* Copies */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Copies
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                value={s.copies}
+                                onChange={(e) =>
+                                  updateDocSettings(item.clientId, {
+                                    copies: Math.max(1, Math.min(500, Number(e.target.value) || 1)),
+                                  })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono font-semibold text-slate-900 tabular-nums min-h-[40px]"
+                              />
+                            </div>
+
+                            {/* Page Range */}
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                Page Range (1–{item.totalPages})
+                              </label>
+                              <input
+                                type="text"
+                                value={s.pageRange}
+                                onChange={(e) =>
+                                  updateDocSettings(item.clientId, { pageRange: e.target.value })
+                                }
+                                placeholder="all or 1-5, 8"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 min-h-[40px]"
+                              />
+                              {quote.rangeError && (
+                                <p className="mt-1 text-[11px] font-medium text-red-600">
+                                  {quote.rangeError}
+                                </p>
+                              )}
+                            </div>
+
+                            {/* Editable Page Count for Office files where exact pagination depends on Word/Excel */}
+                            {item.inspection.kind !== 'pdf' && item.inspection.kind !== 'image' && (
+                              <div>
+                                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  Estimated Pages (Editable)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={2000}
+                                  value={item.totalPages}
+                                  onChange={(e) =>
+                                    updateDocPageCount(item.clientId, Number(e.target.value))
+                                  }
+                                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 tabular-nums min-h-[40px]"
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Routing & Line Price Footer */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs">
+                            <div className="space-y-1">
+                              <p className="flex items-center gap-1.5 text-slate-600">
+                                <Printer
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isColor ? 'text-blue-600' : 'text-slate-800'
+                                  }`}
+                                />
+                                <span>
+                                  Auto-Routed:{' '}
+                                  <strong className="text-slate-900">
+                                    {quote.routedPrinterName}
+                                  </strong>
+                                </span>
+                              </p>
+                              {quote.routingWarning && (
+                                <p className="text-amber-700 font-medium">{quote.routingWarning}</p>
+                              )}
+                            </div>
+
+                            <div className="text-right font-mono tabular-nums">
+                              <p className="text-slate-500">
+                                {quote.totalImpressions}{' '}
+                                {quote.totalImpressions === 1 ? 'page' : 'pages'}
+                                {s.copies > 1
+                                  ? ` (${quote.impressionsPerCopy} × ${s.copies})`
+                                  : ''}{' '}
+                                · {s.sides === 'double' ? 'Double-Sided' : 'Single-Sided'}
+                              </p>
+                              <p className="text-base font-bold text-slate-900">
+                                {formatINR(quote.lineTotal)}
+                              </p>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })
+                  )}
+                    </div>
+                  </section>
+                );
+              })}
+          </div>
+
+          {/* Unified Multi-Document Checkout Summary */}
+          <aside className="rounded-2xl border border-slate-200 bg-white p-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Unified Print Checkout</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    One combined verified UPI payment for all {docs.length} document(s) across
+                    Black &amp; White and Colour.
+                  </p>
+                </div>
+
+                {/* Colour-Identified Section Breakdown */}
+                <div className="grid grid-cols-2 gap-3 text-xs tabular-nums">
+                  <div className="rounded-xl border border-slate-300 bg-slate-50 p-3">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                      <BwIndicator className="w-3.5 h-3.5" />
+                      <span>Black &amp; White</span>
+                    </div>
+                    <p className="mt-1.5 text-slate-600 font-mono">
+                      {bwSummary.count} file(s) · {bwSummary.pages} pg
+                    </p>
+                    <p className="mt-0.5 font-mono font-bold text-slate-900">
+                      {formatINR(bwSummary.subtotal)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                      <ColorIndicator className="w-3.5 h-3.5" />
+                      <span>Colour</span>
+                    </div>
+                    <p className="mt-1.5 text-slate-600 font-mono">
+                      {colorSummary.count} file(s) · {colorSummary.pages} pg
+                    </p>
+                    <p className="mt-0.5 font-mono font-bold text-blue-700">
+                      {formatINR(colorSummary.subtotal)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-slate-200 pt-4 text-sm tabular-nums">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Documents</span>
+                    <span className="font-mono font-medium text-slate-900">{docs.length}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Total Pages</span>
+                    <span className="font-mono font-medium text-slate-900">
+                      {totals.totalPages}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="font-mono font-medium text-slate-900">
+                      {formatINR(totals.subtotal)}
+                    </span>
+                  </div>
+                  {totals.bulkDiscount > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Bulk Discount ({pricing.bulkDiscountPercent}%)</span>
+                      <span className="font-mono font-semibold">
+                        -{formatINR(totals.bulkDiscount)}
+                      </span>
+                    </div>
+                  )}
+                  {totals.promoDiscount > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Promo ({promoCodeInput.trim().toUpperCase()})</span>
+                      <span className="font-mono font-semibold">
+                        -{formatINR(totals.promoDiscount)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between pt-2 border-t border-slate-100 text-base font-bold text-slate-900">
+                    <span>Total Payable</span>
+                    <span className="font-mono text-blue-700">
+                      {docs.length > 0 ? formatINR(totals.totalAmount) : formatINR(0)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <form
+                onSubmit={handleCheckoutSubmit}
+                className="lg:col-span-5 space-y-3.5 lg:border-l lg:border-slate-200 lg:pl-6"
+              >
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Promo Code (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={promoCodeInput}
+                    onChange={(e) => setPromoCodeInput(e.target.value)}
+                    placeholder="e.g. KBSTUDY10"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={docs.length === 0 || submittingOrder}
+                  className="w-full rounded-xl bg-blue-600 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors min-h-[48px]"
+                >
+                  {submittingOrder
+                    ? 'Uploading & Generating UPI QR…'
+                    : docs.length > 0
+                      ? `Create Order & Pay ${formatINR(totals.totalAmount)}`
+                      : 'Upload Files to Continue'}
+                </button>
+
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  A unique Order ID is generated immediately for tracking. Documents are stored
+                  privately and automatically deleted{' '}
+                  {paymentSettings.fileRetentionHoursAfterComplete}h after printing completes.
+                </p>
+              </form>
+            </div>
+          </aside>
+      </div>
+
+      {/* Customer Mobile App (WhatsApp Direct Share) & Free Document Tools Quick Strip */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="rounded-2xl border border-emerald-200 bg-white p-5 sm:p-6 flex flex-col justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
+              <Smartphone className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                Mobile App · Direct WhatsApp Printing
+              </p>
+              <h2 className="mt-0.5 text-base font-bold text-slate-900">
+                Install KB Smart Print on Your Phone
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                Share PDFs, Word files &amp; photos directly from <strong>WhatsApp → Share → KB Print</strong>{' '}
+                straight into Black &amp; White or Colour printing — works on Android &amp; iPhone.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowAppModal(true)}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors min-h-[40px]"
+            >
+              <MessageCircle className="w-4 h-4" />
+              Install App &amp; WhatsApp Guide
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBranchModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+            >
+              <QrCode className="w-3.5 h-3.5 text-blue-600" />
+              Branch QR
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-blue-200 bg-white p-5 sm:p-6 flex flex-col justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center shrink-0">
+              <Wrench className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                100% Free · English &amp; Kannada Unicode
+              </p>
+              <h2 className="mt-0.5 text-base font-bold text-slate-900">
+                Free Document, PDF &amp; Photo Tools
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                Edit Word, Excel &amp; PowerPoint files, merge/split/compress/rotate PDFs, convert
+                JPG ↔ PDF, and crop passport photos — standalone &amp; never auto-added to your cart.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenFreeTools && (
+              <button
+                type="button"
+                onClick={onOpenFreeTools}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors min-h-[40px]"
+              >
+                <span>Open Free Tools Suite</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Shop-Only Promotions directly on the Main Page */}
+      <PromotionsView
+        promotions={promotions}
+        pricing={pricing}
+        onApplyPromoAndPrint={(code) => {
+          if (code) {
+            setPromoCodeInput(code);
+          } else {
+            bwFileInputRef.current?.click();
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      {/* Modals */}
+      {previewTarget && (
+        <DocumentPreviewModal
+          file={previewTarget.doc.file}
+          inspection={previewTarget.doc.inspection}
+          settings={previewTarget.doc.settings}
+          quote={previewTarget.quote}
+          onClose={() => setPreviewDocId(null)}
+        />
+      )}
+
+      {showBranchModal && (
+        <BranchQrModal
+          branches={branches}
+          selectedBranchId={selectedBranch?.id || ''}
+          onSelectBranch={onSelectBranch}
+          onClose={() => setShowBranchModal(false)}
+        />
+      )}
+
+      {showAppModal && (
+        <AppDownloadModal
+          branchCode={selectedBranch?.code}
+          branchName={selectedBranch?.name}
+          onClose={() => setShowAppModal(false)}
+          onOpenFreeTools={onOpenFreeTools}
+          onOpenAdminWindowsSetup={onOpenAdmin}
+        />
+      )}
+    </div>
+  );
+};

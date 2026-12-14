@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "initializedAt": "2026-12-14T06:37:20.979Z",
+  "updatedAt": "2026-12-14T06:37:20.980Z",
+  "pricing": {
+    "a4BwSingle": 2,
+    "a4BwDouble": 3,
+    "a4ColorSingle": 10,
+    "a4ColorDouble": 16,
+    "a3BwSingle": 5,
+    "a3BwDouble": 8,
+    "a3ColorSingle": 25,
+    "a3ColorDouble": 42,
+    "bulkDiscountMinSheets": 100,
+    "bulkDiscountPercent": 10,
+    "currency": "INR",
+    "updatedAt": "2026-12-14T06:37:20.979Z",
+    "updatedBy": "System Default"
+  },
+  "paymentSettings": {
+    "upiVpa": "kbsmartprint@kotak",
+    "merchantName": "KB Smart Print",
+    "bankName": "Kotak Mahindra Bank / Google Pay Business UPI",
+    "providerLabel": "Authorized UPI Payment Gateway",
+    "webhookConfigured": false,
+    "providerApiConfigured": false,
+    "fileRetentionHoursAfterComplete": 24,
+    "fileRetentionHoursUnpaid": 48
+  },
+  "branches": [
+    {
+      "id": "branch-main",
+      "code": "KB-MAIN",
+      "name": "KB Smart Print — Main Branch",
+      "address": "Shop No. 1, Ground Floor, Main Commercial Road",
+      "phone": "+91 98450 00001",
+      "city": "Karnataka",
+      "isActive": true,
+      "agentKey": "kb_agent_57979ad60d228188d76c01333f4d0bbab12d846f",
+      "agentStatus": "offline",
+      "agentLastHeartbeatAt": null,
+      "agentVersion": null,
+      "printers": [
+        {
+          "id": "main-canon-6575",
+          "modelId": "canon-ir-6575",
+          "name": "Canon imageRUNNER ADVANCE 6575 III",
+          "windowsQueueName": "Canon imageRUNNER ADVANCE 6575 III",
+          "capabilities": {
+            "paperSizes": [
+              "A4",
+              "A3"
+            ],
+            "colorModes": [
+              "bw"
+            ],
+            "supportsDuplex": true
+          },
+          "status": "offline",
+          "lastUpdatedAt": null,
+          "lastError": "Waiting for Windows Print Agent connection",
+          "jobsCompleted": 0
+        },
+        {
+          "id": "main-epson-l3110",
+          "modelId": "epson-l3110",
+          "name": "Epson L3110",
+          "windowsQueueName": "EPSON L3110 Series",
+          "capabilities": {
+            "paperSizes": [
+              "A4"
+            ],
+            "colorModes": [
+              "color",
+              "bw"
+            ],
+            "supportsDuplex": false
+          },
+          "status": "offline",
+          "lastUpdatedAt": null,
+          "lastError": "Waiting for Windows Print Agent connection",
+          "jobsCompleted": 0
+        }
+      ],
+      "createdAt": "2026-12-14T06:37:20.979Z"
+    },
+    {
+      "id": "branch-campus",
+      "code": "KB-CAMPUS",
+      "name": "KB Smart Print — College Road",
+      "address": "Near University Gate, Digital Print Centre",
+      "phone": "+91 98450 00002",
+      "city": "Karnataka",
+      "isActive": true,
+      "agentKey": "kb_agent_3db7c20ed8a6e63e33a404a7031280ad18bd4d48",
+      "agentStatus": "offline",
+      "agentLastHeartbeatAt": null,
+      "agentVersion": null,
+      "printers": [
+        {
+          "id": "campus-canon-6575",
+          "modelId": "canon-ir-6575",
+          "name": "Canon imageRUNNER ADVANCE 6575 III",
+          "windowsQueueName": "Canon imageRUNNER ADVANCE 6575 III",
+          "capabilities": {
+            "paperSizes": [
+              "A4",
+              "A3"
+            ],
+            "colorModes": [
+              "bw"
+            ],
+            "supportsDuplex": true
+          },
+          "status": "offline",
+          "lastUpdatedAt": null,
+          "lastError": "Waiting for Windows Print Agent connection",
+          "jobsCompleted": 0
+        },
+        {
+          "id": "campus-epson-l3110",
+          "modelId": "epson-l3110",
+          "name": "Epson L3110",
+          "windowsQueueName": "EPSON L3110 Series",
+          "capabilities": {
+            "paperSizes": [
+              "A4"
+            ],
+            "colorModes": [
+              "color",
+              "bw"
+            ],
+            "supportsDuplex": false
+          },
+          "status": "offline",
+          "lastUpdatedAt": null,
+          "lastError": "Waiting for Windows Print Agent connection",
+          "jobsCompleted": 0
+        }
+      ],
+      "createdAt": "2026-12-14T06:37:20.979Z"
+    }
+  ],
+  "promotions": [
+    {
+      "id": "promo-studio-1",
+      "title": "Bulk Academic & Project Report Printing",
+      "subtitle": "Automatic 10% savings on orders of 100+ sheets on our high-speed Canon 6575 III laser press.",
+      "mediaType": "image",
+      "mediaUrl": "/src/assets/images/promo_bulk_printing_1797229324518.jpg",
+      "discountCode": "KBSTUDY10",
+      "discountPercent": 10,
+      "ctaLabel": "Apply Offer",
+      "isActive": true,
+      "displayOrder": 1,
+      "createdAt": "2026-12-14T06:37:20.979Z"
+    },
+    {
+      "id": "promo-studio-2",
+      "title": "Crisp A4 Colour & A3 Architectural Plans",
+      "subtitle": "Upload PDF, Word, Excel, PowerPoint, or photos from your phone and collect straight from the counter.",
+      "mediaType": "image",
+      "mediaUrl": "/src/assets/images/promo_photo_prints_1797229324494.jpg",
+      "discountCode": "KBCOLOUR5",
+      "discountPercent": 5,
+      "ctaLabel": "Apply Offer",
+      "isActive": true,
+      "displayOrder": 2,
+      "createdAt": "2026-12-14T06:37:20.979Z"
+    },
+    {
+      "id": "promo-studio-3",
+      "title": "24/7 Cloud Queue — Ready When You Arrive",
+      "subtitle": "Orders uploaded after shop hours stay safely queued and release automatically once payment is verified.",
+      "mediaType": "image",
+      "mediaUrl": "/src/assets/images/kb_print_studio_banner_1797229323141.jpg",
+      "discountCode": "",
+      "discountPercent": 0,
+      "ctaLabel": "Start Printing",
+      "isActive": true,
+      "displayOrder": 3,
+      "createdAt": "2026-12-14T06:37:20.979Z"
+    }
+  ],
+  "staff": [],
+  "orders": []
+}

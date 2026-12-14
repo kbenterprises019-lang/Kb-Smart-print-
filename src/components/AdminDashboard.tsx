@@ -1,0 +1,925 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Building2,
+  CheckCircle2,
+  DatabaseBackup,
+  Download,
+  IndianRupee,
+  Lock,
+  LogOut,
+  Megaphone,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import { formatINR } from '../shared/pricing';
+import { exportRowsToCsv, exportRowsToXlsx } from '../utils/spreadsheetXlsx';
+import type {
+  BackupSnapshotMeta,
+  Branch,
+  CustomerSummary,
+  PaymentGatewaySettings,
+  PricingRule,
+  PrintOrder,
+  PromotionBanner,
+  StaffMember,
+} from '../shared/types';
+import { triggerBlobDownload } from '../utils/officeExporters';
+import { AdminConfigPanels } from './AdminConfigPanels';
+
+export type AdminTab =
+  | 'orders'
+  | 'printers'
+  | 'pricing'
+  | 'reports'
+  | 'branches'
+  | 'promotions'
+  | 'staff'
+  | 'system';
+
+interface AdminDashboardProps {
+  initialTab?: AdminTab;
+  onPublicDataChanged: () => void;
+}
+
+interface OverviewData {
+  pricing: PricingRule;
+  paymentSettings: PaymentGatewaySettings;
+  branches: Branch[];
+  promotions: PromotionBanner[];
+  orders: PrintOrder[];
+  customers: CustomerSummary[];
+  staff: StaffMember[];
+  backups: BackupSnapshotMeta[];
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  initialTab = 'orders',
+  onPublicDataChanged,
+}) => {
+  // Auth state kept strictly in React memory (never persisted to localStorage)
+  const [token, setToken] = useState<string | null>(null);
+  const [adminUser, setAdminUser] = useState<StaffMember | null>(null);
+  const [needsFirstRunSetup, setNeedsFirstRunSetup] = useState<boolean | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Login / First-run setup form
+  const [username, setUsername] = useState('owner');
+  const [fullName, setFullName] = useState('KB Smart Print Owner');
+  const [password, setPassword] = useState('');
+
+  // Dashboard state
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
+
+  // Order filters & modal action inputs
+  const [branchFilter, setBranchFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [actionOrder, setActionOrder] = useState<{
+    order: PrintOrder;
+    mode: 'verify' | 'reprint' | 'refund';
+  } | null>(null);
+  const [actionInput1, setActionInput1] = useState('');
+  const [actionInput2, setActionInput2] = useState('');
+
+  useEffect(() => {
+    fetch('/api/auth/status')
+      .then((r) => r.json())
+      .then((data) => {
+        setNeedsFirstRunSetup(Boolean(data.needsFirstRunSetup));
+      })
+      .catch(() => setNeedsFirstRunSetup(false));
+  }, []);
+
+  const notify = useCallback((text: string, isError = false) => {
+    setNotice({ text, isError });
+  }, []);
+
+  const loadOverview = useCallback(async () => {
+    if (!token) return;
+    setLoadingOverview(true);
+    try {
+      const res = await fetch('/api/admin/overview', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        setToken(null);
+        setAdminUser(null);
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load dashboard.');
+      setOverview(data);
+      onPublicDataChanged();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to load admin overview.', true);
+    } finally {
+      setLoadingOverview(false);
+    }
+  }, [token, notify, onPublicDataChanged]);
+
+  useEffect(() => {
+    if (token) loadOverview();
+  }, [token, loadOverview]);
+
+  useEffect(() => {
+    if (!token || activeTab !== 'printers') return;
+    const timer = window.setInterval(() => {
+      loadOverview();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [token, activeTab, loadOverview]);
+
+  const handleBootstrap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/auth/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, fullName, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Owner setup failed.');
+      setToken(data.token);
+      setAdminUser(data.admin);
+      setNeedsFirstRunSetup(false);
+      setPassword('');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Owner setup failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Invalid credentials.');
+      setToken(data.token);
+      setAdminUser(data.admin);
+      setPassword('');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Login failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleOrderActionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actionOrder || !token) return;
+    const { order, mode } = actionOrder;
+
+    try {
+      let endpoint = '';
+      let body: Record<string, string> = {};
+      if (mode === 'verify') {
+        endpoint = `/api/admin/orders/${encodeURIComponent(order.id)}/verify-payment`;
+        body = { bankUtr: actionInput1 };
+      } else if (mode === 'reprint') {
+        endpoint = `/api/admin/orders/${encodeURIComponent(order.id)}/reprint`;
+        body = { reason: actionInput1 };
+      } else {
+        endpoint = `/api/admin/orders/${encodeURIComponent(order.id)}/refund`;
+        body = { refundReference: actionInput1, reason: actionInput2 };
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Action failed.');
+      setActionOrder(null);
+      setActionInput1('');
+      setActionInput2('');
+      await loadOverview();
+      notify(`Order ${order.id} updated successfully.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Order action failed.', true);
+    }
+  };
+
+  const handleMarkCounterDone = async (orderId: string) => {
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/mark-counter-completed`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ note: 'Physical print completed and verified at counter.' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update order.');
+      await loadOverview();
+      notify(`Order ${orderId} marked as completed.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Update failed.', true);
+    }
+  };
+
+  const filteredOrders = useMemo(() => {
+    if (!overview) return [];
+    const q = orderSearch.trim().toLowerCase();
+    return overview.orders.filter((o) => {
+      if (branchFilter !== 'all' && o.branchId !== branchFilter) return false;
+      if (statusFilter !== 'all' && o.printStatus !== statusFilter && o.paymentStatus !== statusFilter) {
+        return false;
+      }
+      if (q) {
+        return (
+          o.id.toLowerCase().includes(q) ||
+          o.customerName.toLowerCase().includes(q) ||
+          o.customerPhone.toLowerCase().includes(q) ||
+          (o.payment.customerSubmittedUtr || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [overview, branchFilter, statusFilter, orderSearch]);
+
+  const reportMetrics = useMemo(() => {
+    const orders = overview?.orders || [];
+    const verified = orders.filter((o) => o.paymentStatus === 'VERIFIED');
+    const revenue = verified.reduce((acc, o) => acc + o.totalAmount, 0);
+    const totalSheets = verified.reduce(
+      (acc, o) => acc + o.documents.reduce((s, d) => s + d.effectiveSheets, 0),
+      0
+    );
+    const pendingVerify = orders.filter(
+      (o) =>
+        o.paymentStatus === 'AWAITING_PAYMENT' ||
+        o.paymentStatus === 'SUBMITTED_PENDING_VERIFICATION'
+    ).length;
+    const activeQueue = orders.filter(
+      (o) =>
+        o.printStatus === 'QUEUED' ||
+        o.printStatus === 'QUEUED_AGENT_OFFLINE' ||
+        o.printStatus === 'PRINTING'
+    ).length;
+    return { revenue, verifiedCount: verified.length, totalSheets, pendingVerify, activeQueue };
+  }, [overview]);
+
+  const handleExportSalesReport = async (format: 'xlsx' | 'csv') => {
+    if (!overview) return;
+    const headers = [
+      'OrderID',
+      'CreatedAt',
+      'Branch',
+      'CustomerName',
+      'Mobile',
+      'Documents',
+      'Sheets',
+      'SubtotalINR',
+      'DiscountINR',
+      'TotalINR',
+      'PaymentStatus',
+      'VerifiedUTR',
+      'PrintStatus',
+      'PrintAttempts',
+    ];
+    const dataRows = overview.orders.map((o) => [
+      o.id,
+      new Date(o.createdAt).toLocaleString(),
+      o.branchName,
+      o.customerName,
+      o.customerPhone,
+      o.documents.length,
+      o.documents.reduce((s, d) => s + d.effectiveSheets, 0),
+      o.subtotal,
+      o.discountAmount,
+      o.totalAmount,
+      o.paymentStatus,
+      o.payment.verifiedBankUtr || '',
+      o.printStatus,
+      o.printAttempts,
+    ]);
+
+    const allRows = [headers, ...dataRows];
+    const stamp = new Date().toISOString().slice(0, 10);
+
+    if (format === 'csv') {
+      triggerBlobDownload(exportRowsToCsv(allRows), `kb-sales-${stamp}.csv`);
+    } else {
+      const blob = await exportRowsToXlsx(allRows, 'KB_Smart_Print_Sales');
+      triggerBlobDownload(blob, `kb-sales-${stamp}.xlsx`);
+    }
+    notify(`Exported ${dataRows.length} order(s) to ${format.toUpperCase()}.`);
+  };
+
+  // =========================================================================
+  // AUTH GATE (FIRST-RUN OWNER CLAIM OR STAFF LOGIN)
+  // =========================================================================
+  if (!token || !adminUser) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-14">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs space-y-6">
+          <div className="space-y-1.5">
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <h1 className="pt-2 text-xl font-bold text-slate-900">
+              {needsFirstRunSetup ? 'First-Run Owner Setup' : 'Admin & Staff Sign In'}
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {needsFirstRunSetup
+                ? 'Claim the Owner account for KB Smart Print. Once created, this first-run setup locks permanently.'
+                : 'Sign in with your Owner, Branch Manager, or Print Operator account.'}
+            </p>
+          </div>
+
+          <form onSubmit={needsFirstRunSetup ? handleBootstrap : handleLogin} className="space-y-4">
+            {needsFirstRunSetup && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Owner Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Username</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="owner"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {needsFirstRunSetup ? 'Create Strong Password (8+ chars)' : 'Password'}
+              </label>
+              <input
+                type="password"
+                required
+                minLength={needsFirstRunSetup ? 8 : 4}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="w-full rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 min-h-[46px]"
+            >
+              {authBusy
+                ? 'Authenticating…'
+                : needsFirstRunSetup
+                  ? 'Claim Owner Account & Open Dashboard'
+                  : 'Sign In to Admin Dashboard'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'orders', label: 'Orders & Queue', icon: <ShieldCheck className="w-4 h-4" /> },
+    { id: 'printers', label: 'PC Install & Printers', icon: <Printer className="w-4 h-4" /> },
+    { id: 'pricing', label: 'Printing Prices', icon: <IndianRupee className="w-4 h-4" /> },
+    { id: 'reports', label: 'Customers & Reports', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'branches', label: 'Branches & QR', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'promotions', label: 'Promotions', icon: <Megaphone className="w-4 h-4" /> },
+    { id: 'staff', label: 'Staff Permissions', icon: <Users className="w-4 h-4" /> },
+    { id: 'system', label: 'UPI & Backups', icon: <DatabaseBackup className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      {/* Top Admin Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+        <div>
+          <p className="text-xs text-slate-500">
+            Signed in as <strong className="text-slate-800">{adminUser.fullName}</strong> · Role:{' '}
+            <span className="capitalize font-medium">{adminUser.role}</span>
+          </p>
+          <h1 className="mt-0.5 text-2xl font-bold tracking-tight text-slate-900">
+            Central Owner &amp; Operations Dashboard
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={loadOverview}
+            disabled={loadingOverview}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setToken(null);
+              setAdminUser(null);
+              setOverview(null);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 min-h-[40px]"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs text-slate-500">Verified Revenue</p>
+          <p className="mt-1 text-2xl font-mono font-bold text-slate-900">
+            {formatINR(reportMetrics.revenue)}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {reportMetrics.verifiedCount} verified paid order(s)
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs text-slate-500">Pending Payment Verify</p>
+          <p className="mt-1 text-2xl font-mono font-bold text-amber-700">
+            {reportMetrics.pendingVerify}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Held until bank/UPI confirmation</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs text-slate-500">Active Print Queue</p>
+          <p className="mt-1 text-2xl font-mono font-bold text-blue-700">
+            {reportMetrics.activeQueue}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Ready for Windows Print Agent</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs text-slate-500">Verified Sheets Printed</p>
+          <p className="mt-1 text-2xl font-mono font-bold text-slate-900">
+            {reportMetrics.totalSheets}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {overview?.branches.length || 0} active branch(es)
+          </p>
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center justify-between ${
+            notice.isError
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-bold ml-4">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Sidebar + Content Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <aside className="lg:col-span-3 flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`inline-flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
+                activeTab === item.id
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+              }`}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </aside>
+
+        <section className="lg:col-span-9 space-y-6 min-w-0">
+          {/* ORDERS & PRINT QUEUE TAB */}
+          {activeTab === 'orders' && overview && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-3">
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search Order ID, name, phone, or UTR…"
+                  className="flex-1 min-w-[200px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs"
+                />
+                <select
+                  value={branchFilter}
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
+                >
+                  <option value="all">All Branches</option>
+                  {overview.branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="AWAITING_PAYMENT">Awaiting Payment</option>
+                  <option value="SUBMITTED_PENDING_VERIFICATION">UTR Submitted (Verify)</option>
+                  <option value="QUEUED">Queued for Print</option>
+                  <option value="QUEUED_AGENT_OFFLINE">Queued (Agent Offline)</option>
+                  <option value="PRINTING">Printing</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="FAILED">Failed</option>
+                  <option value="REFUNDED">Refunded</option>
+                </select>
+              </div>
+
+              {filteredOrders.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+                  No print orders match the current filter. Orders submitted by customers appear
+                  here in real time.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {filteredOrders.map((order) => (
+                    <article
+                      key={order.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">{order.id}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-600">{order.branchName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-slate-500">
+                              {new Date(order.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-sm font-semibold text-slate-900">
+                            {order.customerName}
+                            {order.customerPhone ? (
+                              <span className="font-mono text-xs font-normal text-slate-500">
+                                {' '}
+                                ({order.customerPhone})
+                              </span>
+                            ) : null}
+                          </p>
+                        </div>
+
+                        <div className="text-right font-mono tabular-nums">
+                          <p className="text-base font-bold text-slate-900">
+                            {formatINR(order.totalAmount)}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Payment: <strong>{order.paymentStatus}</strong> · Queue:{' '}
+                            <strong>{order.printStatus}</strong>
+                          </p>
+                        </div>
+                      </div>
+
+                      {order.payment.customerSubmittedUtr && order.paymentStatus !== 'VERIFIED' && (
+                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                          Customer submitted UTR:{' '}
+                          <strong className="font-mono">{order.payment.customerSubmittedUtr}</strong>
+                          . Check your Kotak Bank / Google Pay Business statement before verifying.
+                        </p>
+                      )}
+
+                      {order.lastPrinterError && (
+                        <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                          Printer Error: {order.lastPrinterError}
+                        </p>
+                      )}
+
+                      <div className="space-y-1.5 text-xs text-slate-600">
+                        {order.documents.map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 rounded-lg px-3 py-2"
+                          >
+                            <span className="font-medium text-slate-800 truncate max-w-md">
+                              {doc.originalName} ({doc.settings.paperSize} ·{' '}
+                              {doc.settings.colorMode.toUpperCase()} · {doc.settings.sides} ·{' '}
+                              {doc.settings.copies}× · {doc.effectiveSheets} sheet(s))
+                            </span>
+                            <span className="font-mono text-slate-600">
+                              {doc.routedPrinterName} · {formatINR(doc.quotedLineTotal)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Admin Action Controls */}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {order.paymentStatus !== 'VERIFIED' &&
+                          order.paymentStatus !== 'REFUNDED' &&
+                          (adminUser.role === 'owner' || adminUser.role === 'manager') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionOrder({ order, mode: 'verify' });
+                                setActionInput1(order.payment.customerSubmittedUtr || '');
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Verify Bank Payment &amp; Release Print
+                            </button>
+                          )}
+
+                        {order.paymentStatus === 'VERIFIED' &&
+                          order.printStatus !== 'COMPLETED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkCounterDone(order.id)}
+                              className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                            >
+                              Mark Counter Printed
+                            </button>
+                          )}
+
+                        {order.paymentStatus === 'VERIFIED' &&
+                          (adminUser.role === 'owner' || adminUser.role === 'manager') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionOrder({ order, mode: 'reprint' });
+                                setActionInput1('');
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Controlled Reprint ({order.reprintAuthorizedCount})
+                            </button>
+                          )}
+
+                        {order.paymentStatus !== 'REFUNDED' &&
+                          (adminUser.role === 'owner' || adminUser.role === 'manager') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionOrder({ order, mode: 'refund' });
+                                setActionInput1('');
+                                setActionInput2('');
+                              }}
+                              className="rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              Issue Refund
+                            </button>
+                          )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* CUSTOMERS & SALES REPORTS TAB */}
+          {activeTab === 'reports' && overview && (
+            <div className="space-y-6">
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Sales Reports &amp; Accounting Exports
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Export itemized verified orders, UTR references, branch breakdowns, and sheet
+                    counts to Excel (.xlsx) or CSV.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleExportSalesReport('xlsx')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Excel (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportSalesReport('csv')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                <div className="border-b border-slate-200 px-5 py-3.5">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Customer Directory ({overview.customers.length})
+                  </h3>
+                </div>
+                {overview.customers.length === 0 ? (
+                  <p className="p-6 text-xs text-slate-500">
+                    Customer records populate automatically once orders are placed.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse tabular-nums">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                          <th className="py-2.5 px-4 font-semibold">Customer</th>
+                          <th className="py-2.5 px-4 font-semibold">Mobile</th>
+                          <th className="py-2.5 px-4 text-right font-semibold">Orders</th>
+                          <th className="py-2.5 px-4 text-right font-semibold">Verified Spend</th>
+                          <th className="py-2.5 px-4 font-semibold">Last Order</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {overview.customers.map((c) => (
+                          <tr key={c.phone}>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">{c.name}</td>
+                            <td className="py-2.5 px-4 font-mono text-slate-600">{c.phone}</td>
+                            <td className="py-2.5 px-4 text-right font-mono">{c.totalOrders}</td>
+                            <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-900">
+                              {formatINR(c.verifiedSpend)}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-slate-500">
+                              {new Date(c.lastOrderAt).toLocaleDateString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* CONFIG PANELS (Printers, Pricing, Branches, Promotions, Staff, System/Backups) */}
+          {overview &&
+            (activeTab === 'printers' ||
+              activeTab === 'pricing' ||
+              activeTab === 'branches' ||
+              activeTab === 'promotions' ||
+              activeTab === 'staff' ||
+              activeTab === 'system') && (
+              <AdminConfigPanels
+                activeSection={activeTab}
+                role={adminUser.role}
+                token={token}
+                branches={overview.branches}
+                pricing={overview.pricing}
+                promotions={overview.promotions}
+                paymentSettings={overview.paymentSettings}
+                staff={overview.staff}
+                backups={overview.backups}
+                onRefresh={loadOverview}
+                onNotify={notify}
+              />
+            )}
+        </section>
+      </div>
+
+      {/* Order Action Modal (Verify Bank Payment / Controlled Reprint / Refund) */}
+      {actionOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4">
+          <form
+            onSubmit={handleOrderActionSubmit}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              {actionOrder.mode === 'verify'
+                ? `Verify Bank Settlement — ${actionOrder.order.id}`
+                : actionOrder.mode === 'reprint'
+                  ? `Authorize Controlled Reprint — ${actionOrder.order.id}`
+                  : `Issue Refund — ${actionOrder.order.id}`}
+            </h3>
+
+            {actionOrder.mode === 'verify' && (
+              <>
+                <p className="text-xs text-slate-600">
+                  Confirm you have received{' '}
+                  <strong className="font-mono">{formatINR(actionOrder.order.totalAmount)}</strong>{' '}
+                  in your Kotak Bank / Google Pay Business account before entering the verified bank
+                  UTR below.
+                </p>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={actionInput1}
+                  onChange={(e) => setActionInput1(e.target.value)}
+                  placeholder="Verified Bank UTR / RRN"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-mono"
+                />
+              </>
+            )}
+
+            {actionOrder.mode === 'reprint' && (
+              <>
+                <p className="text-xs text-slate-600">
+                  Duplicate-print protection requires an audited reason before re-queuing a paid
+                  order.
+                </p>
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  value={actionInput1}
+                  onChange={(e) => setActionInput1(e.target.value)}
+                  placeholder="Reason (e.g. Paper jam on Canon 6575 III)"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
+                />
+              </>
+            )}
+
+            {actionOrder.mode === 'refund' && (
+              <>
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  value={actionInput1}
+                  onChange={(e) => setActionInput1(e.target.value)}
+                  placeholder="UPI / Bank Refund Reference ID"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-mono"
+                />
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  value={actionInput2}
+                  onChange={(e) => setActionInput2(e.target.value)}
+                  placeholder="Refund Reason"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
+                />
+              </>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setActionOrder(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Confirm
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
