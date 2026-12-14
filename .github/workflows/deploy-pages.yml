@@ -27,12 +27,7 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build production bundle
         env:
@@ -40,6 +35,9 @@ jobs:
           # to point GitHub Pages to your live Node.js cloud backend (e.g., https://api.kbenterprisess.co.in)
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
         run: npm run build
+
+      - name: Verify built output
+        run: test -f dist/index.html && ls -la dist/
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
