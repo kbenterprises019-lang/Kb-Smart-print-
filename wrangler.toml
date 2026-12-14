@@ -1,5 +1,5 @@
 name = "kb-smart-print-api"
-main = "cloudflare/worker.ts"
+main = "worker/index.ts"
 compatibility_date = "2026-12-14"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
@@ -8,3 +8,11 @@ workers_dev = true
 binding = "DB"
 database_name = "kb-smart-print-db"
 database_id = "03abcfd8-23d5-4191-b025-5a79e614db8b"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["0 * * * *"]
+
+[vars]
+APP_URL = "https://kb-smart-print-api.kbenterprises019.workers.dev"
+ALLOWED_ORIGINS = "https://kb-smart-print.pages.dev"
