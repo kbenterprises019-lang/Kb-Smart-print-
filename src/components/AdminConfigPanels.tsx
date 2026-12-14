@@ -408,7 +408,16 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleRestoreUpload = async (file: File) => {
     try {
-      const parsed = JSON.parse(await file.text());
+      const rawText = (await file.text()).trim();
+      if (!rawText) {
+        throw new Error('The selected backup file is empty. Please choose a valid JSON backup file.');
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        throw new Error('The selected file is not valid JSON. Please choose a KB Smart Print backup .json file.');
+      }
       const res = await fetch(apiUrl('/api/admin/backups/restore'), {
         method: 'POST',
         headers: authHeaders,

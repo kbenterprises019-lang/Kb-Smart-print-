@@ -119,8 +119,14 @@ async function listInstalledWindowsPrinters() {
   const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psScript], {
     timeout: 8000,
   });
-  const parsed = JSON.parse(stdout || '[]');
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const trimmed = String(stdout || '').trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return [];
+  }
 }
 
 async function queryWindowsPrinters() {
@@ -302,8 +308,15 @@ if (process.argv.includes('--list-printers')) {
     try {
       const res = await apiFetch('/api/agent/jobs/claim', { method: 'POST' });
       if (!res.ok) return;
-      const data = await res.json();
-      if (!data.order) return;
+      const rawText = (await res.text()).trim();
+      if (!rawText) return;
+      let data;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        return;
+      }
+      if (!data || !data.order) return;
 
       const { order, claimToken } = data;
       console.log(\`[PrintAgent] Claimed verified order \${order.id} (\${order.documents.length} doc(s))\`);

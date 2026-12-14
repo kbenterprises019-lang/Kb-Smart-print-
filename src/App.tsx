@@ -6,6 +6,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   STATIC_FALLBACK_BOOTSTRAP,
   apiUrl,
+  safeReadJson,
   type PublicBootstrap,
 } from './utils/api';
 
@@ -86,7 +87,10 @@ export default function App() {
       if (!res.ok || !contentType.includes('application/json')) {
         throw new Error('Static host mode');
       }
-      const data = (await res.json()) as PublicBootstrap;
+      const data = await safeReadJson<PublicBootstrap>(res);
+      if (!data || !Array.isArray(data.branches) || !data.pricing) {
+        throw new Error('Static host mode');
+      }
       setBootstrap(data);
       setStaticHostMode(false);
       applyUrlParams(data.branches);

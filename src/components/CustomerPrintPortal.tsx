@@ -418,14 +418,33 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     while (offset < file.size) {
       const end = Math.min(offset + chunkSize, file.size);
       const chunkBlob = file.slice(offset, end);
-      const chunkRes = await fetch(apiUrl(`/api/uploads/${encodeURIComponent(uploadId)}/chunk`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: chunkBlob,
-      });
-      const chunkData = await safeReadJson<{ error?: string }>(chunkRes);
-      if (!chunkRes.ok) {
-        throw new Error(chunkData.error || `Failed while uploading ${file.name}.`);
+      let chunkUploaded = false;
+      let lastChunkErr: Error | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const chunkRes = await fetch(apiUrl(`/api/uploads/${encodeURIComponent(uploadId)}/chunk`), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Chunk-Offset': String(offset),
+            },
+            body: chunkBlob,
+          });
+          const chunkData = await safeReadJson<{ error?: string }>(chunkRes);
+          if (!chunkRes.ok) {
+            throw new Error(chunkData.error || `Failed while uploading ${file.name}.`);
+          }
+          chunkUploaded = true;
+          break;
+        } catch (err) {
+          lastChunkErr = err instanceof Error ? err : new Error(`Failed while uploading ${file.name}.`);
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          }
+        }
+      }
+      if (!chunkUploaded) {
+        throw lastChunkErr || new Error(`Failed while uploading ${file.name}.`);
       }
       offset = end;
       setUploadProgress({
@@ -469,6 +488,8 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         stagedUploadId?: string;
         settings: PrintDocumentSettings;
       }> = [];
+      let multipartBytes = 0;
+      const MAX_TOTAL_MULTIPART_BYTES = 8 * 1024 * 1024;
 
       for (const item of docs) {
         if (item.stagedUploadId) {
@@ -478,7 +499,10 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             stagedUploadId: item.stagedUploadId,
             settings: item.settings,
           });
-        } else if (item.file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+        } else if (
+          item.file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES ||
+          multipartBytes + item.file.size > MAX_TOTAL_MULTIPART_BYTES
+        ) {
           const stagedId = await uploadFileInChunks(item.file);
           resolvedItemMetas.push({
             clientId: item.clientId,
@@ -487,6 +511,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             settings: item.settings,
           });
         } else {
+          multipartBytes += item.file.size;
           formData.append('files', item.file);
           resolvedItemMetas.push({
             clientId: item.clientId,

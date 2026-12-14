@@ -368,8 +368,16 @@ export function restoreBackupSnapshot(backupFileName: string): DatabaseState {
   if (!fullPath.startsWith(BACKUPS_DIR + path.sep) || !fs.existsSync(fullPath)) {
     throw new Error('Backup snapshot not found');
   }
-  const raw = fs.readFileSync(fullPath, 'utf-8');
-  const parsed = JSON.parse(raw) as DatabaseState;
+  const raw = fs.readFileSync(fullPath, 'utf-8').trim();
+  if (!raw) {
+    throw new Error('Backup snapshot file is empty.');
+  }
+  let parsed: DatabaseState;
+  try {
+    parsed = JSON.parse(raw) as DatabaseState;
+  } catch {
+    throw new Error('Backup snapshot file contains invalid JSON.');
+  }
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.branches) || !parsed.pricing) {
     throw new Error('Invalid backup file structure');
   }

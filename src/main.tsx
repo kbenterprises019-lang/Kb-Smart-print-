@@ -50,6 +50,17 @@ class RootErrorBoundary extends React.Component<
 
 (window as unknown as { __KB_APP_MOUNTED__?: boolean }).__KB_APP_MOUNTED__ = true;
 
+if (import.meta.env.DEV && 'serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((registrations) => {
+      for (const reg of registrations) {
+        reg.unregister().catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
 createRoot(document.getElementById('root')!).render(
   <RootErrorBoundary>
     <App />

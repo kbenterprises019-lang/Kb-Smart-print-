@@ -541,8 +541,24 @@ async function startServer() {
         return res.status(413).json({ error: 'File exceeds maximum 1 GB upload limit.' });
       }
       try {
-        await fs.promises.appendFile(rec.diskPath, chunk);
-        rec.receivedBytes += chunk.length;
+        const offsetHeader = req.headers['x-chunk-offset'];
+        const parsedOffset = offsetHeader !== undefined ? Number(offsetHeader) : NaN;
+        if (Number.isInteger(parsedOffset) && parsedOffset >= 0 && parsedOffset <= MAX_UPLOAD_BYTES) {
+          if (parsedOffset + chunk.length > MAX_UPLOAD_BYTES) {
+            purgeStagedUpload(uploadId, true);
+            return res.status(413).json({ error: 'File exceeds maximum 1 GB upload limit.' });
+          }
+          const fh = await fs.promises.open(rec.diskPath, 'r+');
+          try {
+            await fh.write(chunk, 0, chunk.length, parsedOffset);
+          } finally {
+            await fh.close();
+          }
+          rec.receivedBytes = Math.max(rec.receivedBytes, parsedOffset + chunk.length);
+        } else {
+          await fs.promises.appendFile(rec.diskPath, chunk);
+          rec.receivedBytes += chunk.length;
+        }
         return res.json({
           ok: true,
           uploadId,
@@ -733,7 +749,7 @@ async function startServer() {
           return res.status(400).json({ error: 'Order metadata is required.' });
         }
 
-        const meta = JSON.parse(metadataRaw) as {
+        let meta: {
           branchId: string;
           customerName?: string;
           customerPhone?: string;
@@ -746,6 +762,12 @@ async function startServer() {
             settings: PrintDocumentSettings;
           }>;
         };
+        try {
+          meta = JSON.parse(metadataRaw);
+        } catch {
+          cleanupUploadedOnError();
+          return res.status(400).json({ error: 'Order metadata payload is malformed JSON.' });
+        }
 
         const branch = db.branches.find(
           (b) => b.isActive && (b.id === meta.branchId || b.code === meta.branchId)
