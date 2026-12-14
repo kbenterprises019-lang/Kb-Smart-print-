@@ -31,9 +31,10 @@ jobs:
 
       - name: Build production bundle
         env:
-          # Optional: Set VITE_API_BASE_URL in GitHub Repo Settings -> Secrets and variables -> Actions -> Variables
-          # to point GitHub Pages to your live Node.js cloud backend (e.g., https://api.kbenterprisess.co.in)
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          # Optional: Set VITE_API_BASE_URL in GitHub Repo Settings -> Secrets and variables -> Actions
+          # (either Variables or Secrets) to point GitHub Pages to your live Cloudflare Worker or Node.js backend
+          # (e.g., https://kb-smart-print.yourname.workers.dev or https://api.kbenterprisess.co.in)
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
         run: npm run build
 
       - name: Verify built output

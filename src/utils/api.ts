@@ -12,18 +12,78 @@ export interface PublicBootstrap {
   paymentSettings: PaymentGatewaySettings;
 }
 
-const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const BUILD_TIME_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const API_BASE_STORAGE_KEY = 'kb_smart_print_api_base';
 
 /**
- * Resolves an API path against an optional external backend URL (`VITE_API_BASE_URL`).
- * On full-stack deployments (Cloud Run, Render, VPS, local Express), RAW_API_BASE is empty
- * and requests go directly to same-origin `/api/...`.
- * On static hosting (e.g. GitHub Pages), setting `VITE_API_BASE_URL` routes API calls to
- * your cloud backend server.
+ * Validates and normalizes a backend origin URL (https://..., or http://localhost / 127.0.0.1).
+ * Strips trailing slashes and any accidental `/api` suffix.
+ */
+export function normalizeBackendUrl(raw: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withScheme);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return null;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/api$/i, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+export function getSavedApiBaseUrl(): string {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return '';
+    const saved = window.localStorage.getItem(API_BASE_STORAGE_KEY) || '';
+    return normalizeBackendUrl(saved) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function getApiBaseUrl(): string {
+  return getSavedApiBaseUrl() || BUILD_TIME_API_BASE;
+}
+
+export function setApiBaseUrl(rawUrl: string): string {
+  const normalized = normalizeBackendUrl(rawUrl);
+  if (!normalized) {
+    throw new Error(
+      'Enter a valid HTTPS backend URL (for example, https://kb-smart-print.yourname.workers.dev).'
+    );
+  }
+  try {
+    window.localStorage.setItem(API_BASE_STORAGE_KEY, normalized);
+  } catch {
+    // ignore storage quota errors
+  }
+  return normalized;
+}
+
+export function clearApiBaseUrl(): void {
+  try {
+    window.localStorage.removeItem(API_BASE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Resolves an API path against the configured Cloudflare Worker / Node.js backend URL
+ * (runtime Connect Backend URL, `?api=...`, or build-time `VITE_API_BASE_URL`).
+ * When unset (same-origin full-stack Cloudflare Worker or Express deployment), calls `/api/...`.
  */
 export function apiUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
-  return RAW_API_BASE ? `${RAW_API_BASE}${normalized}` : normalized;
+  const base = getApiBaseUrl();
+  return base ? `${base}${normalized}` : normalized;
 }
 
 /**
@@ -49,10 +109,11 @@ export async function safeReadJson<T = Record<string, unknown>>(res: Response): 
   try {
     return JSON.parse(trimmed) as T;
   } catch {
-    const looksLikeHtml = trimmed.startsWith('<!') || trimmed.startsWith('<html') || trimmed.startsWith('<HTML');
+    const looksLikeHtml =
+      trimmed.startsWith('<!') || trimmed.startsWith('<html') || trimmed.startsWith('<HTML');
     if (looksLikeHtml && (res.status === 404 || res.status === 405 || res.status === 200)) {
       throw new Error(
-        'Cloud backend is not connected on this host (static GitHub Pages mode). Connect your Node.js backend via VITE_API_BASE_URL or use the full-stack server URL for live orders, tracking, and admin.'
+        'Cloud backend is not connected on this host. Click "Connect Backend URL" at the top to link your Cloudflare Worker or Node.js server.'
       );
     }
     if (res.status === 413) {

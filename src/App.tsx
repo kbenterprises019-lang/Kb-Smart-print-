@@ -1,12 +1,17 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { FileText, Info, Printer, Search, Shield } from 'lucide-react';
+import { FileText, Info, Link2, Printer, RefreshCw, Search, Shield } from 'lucide-react';
 import type { AdminTab } from './components/AdminDashboard';
 import { CustomerPrintPortal } from './components/CustomerPrintPortal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   STATIC_FALLBACK_BOOTSTRAP,
   apiUrl,
+  clearApiBaseUrl,
+  getApiBaseUrl,
+  getSavedApiBaseUrl,
+  normalizeBackendUrl,
   safeReadJson,
+  setApiBaseUrl,
   type PublicBootstrap,
 } from './utils/api';
 
@@ -26,6 +31,10 @@ export default function App() {
   const [view, setView] = useState<AppView>('print');
   const [bootstrap, setBootstrap] = useState<PublicBootstrap | null>(null);
   const [staticHostMode, setStaticHostMode] = useState(false);
+  const [retryingBackend, setRetryingBackend] = useState(false);
+  const [backendCheckError, setBackendCheckError] = useState<string | null>(null);
+  const [showBackendForm, setShowBackendForm] = useState(false);
+  const [backendUrlInput, setBackendUrlInput] = useState(() => getApiBaseUrl());
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [trackingOrderId, setTrackingOrderId] = useState<string>('');
   const [incomingShareId, setIncomingShareId] = useState<string | null>(null);
@@ -80,32 +89,100 @@ export default function App() {
     });
   }, []);
 
-  const fetchPublicBootstrap = useCallback(async () => {
-    try {
-      const res = await fetch(apiUrl('/api/public/bootstrap'));
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        throw new Error('Static host mode');
+  const fetchPublicBootstrap = useCallback(
+    async (isManualRetry = false) => {
+      if (isManualRetry) {
+        setRetryingBackend(true);
+        setBackendCheckError(null);
       }
-      const data = await safeReadJson<PublicBootstrap>(res);
-      if (!data || !Array.isArray(data.branches) || !data.pricing) {
-        throw new Error('Static host mode');
+      const targetUrl = apiUrl('/api/public/bootstrap');
+      try {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 10_000);
+        let res: Response;
+        try {
+          res = await fetch(targetUrl, {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+        } finally {
+          window.clearTimeout(timeoutId);
+        }
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
+          throw new Error(
+            getApiBaseUrl()
+              ? `Backend at ${getApiBaseUrl()} responded with HTTP ${res.status} (expected JSON). Verify the Worker/server URL and ALLOWED_ORIGINS.`
+              : 'No backend API detected on this static host. Click "Connect Backend URL" to link your Cloudflare Worker or Node.js server.'
+          );
+        }
+        const data = await safeReadJson<PublicBootstrap>(res);
+        if (!data || !Array.isArray(data.branches) || !data.pricing) {
+          throw new Error('Backend returned unexpected catalog format.');
+        }
+        setBootstrap(data);
+        setStaticHostMode(false);
+        setBackendCheckError(null);
+        setShowBackendForm(false);
+        applyUrlParams(data.branches);
+      } catch (err) {
+        setBootstrap((prev) => prev || STATIC_FALLBACK_BOOTSTRAP);
+        setStaticHostMode(true);
+        if (isManualRetry) {
+          const msg =
+            err instanceof Error && err.name === 'AbortError'
+              ? 'Backend check timed out after 10 seconds.'
+              : err instanceof Error
+                ? err.message
+                : 'Could not reach backend server.';
+          setBackendCheckError(msg);
+        }
+        applyUrlParams(STATIC_FALLBACK_BOOTSTRAP.branches);
+      } finally {
+        if (isManualRetry) {
+          setRetryingBackend(false);
+        }
       }
-      setBootstrap(data);
-      setStaticHostMode(false);
-      applyUrlParams(data.branches);
-    } catch {
-      // On static-only hosts (such as GitHub Pages without VITE_API_BASE_URL),
-      // load the public catalog so the full UI and offline Free Document Tools work immediately.
-      setBootstrap((prev) => prev || STATIC_FALLBACK_BOOTSTRAP);
-      setStaticHostMode(true);
-      applyUrlParams(STATIC_FALLBACK_BOOTSTRAP.branches);
-    }
-  }, [applyUrlParams]);
+    },
+    [applyUrlParams]
+  );
 
   useEffect(() => {
-    fetchPublicBootstrap();
+    // Allow deep-linking a backend URL via ?api=https://kb-smart-print.yourname.workers.dev
+    const params = new URLSearchParams(window.location.search);
+    const apiParam = params.get('api');
+    if (apiParam && normalizeBackendUrl(apiParam)) {
+      try {
+        const saved = setApiBaseUrl(apiParam);
+        setBackendUrlInput(saved);
+        const cleaned = new URL(window.location.href);
+        cleaned.searchParams.delete('api');
+        window.history.replaceState({}, '', cleaned.toString());
+      } catch {
+        // ignore invalid query param
+      }
+    }
+    fetchPublicBootstrap(false);
   }, [fetchPublicBootstrap]);
+
+  const handleSaveBackendUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBackendCheckError(null);
+    try {
+      const normalized = setApiBaseUrl(backendUrlInput);
+      setBackendUrlInput(normalized);
+      await fetchPublicBootstrap(true);
+    } catch (err) {
+      setBackendCheckError(err instanceof Error ? err.message : 'Invalid backend URL.');
+    }
+  };
+
+  const handleResetBackendUrl = async () => {
+    clearApiBaseUrl();
+    setBackendUrlInput(getApiBaseUrl());
+    setBackendCheckError(null);
+    await fetchPublicBootstrap(true);
+  };
 
   const handleSelectBranch = (branchId: string) => {
     setSelectedBranchId(branchId);
@@ -196,26 +273,79 @@ export default function App() {
       <main className="flex-1">
         {staticHostMode && (
           <div className="border-b border-amber-200 bg-amber-50">
-            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
-              <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>
-                  <strong>Static Frontend Mode:</strong> Free Document Tools &amp; price estimation
-                  work right here. To enable live orders, UPI verification, Admin Dashboard, and
-                  Windows Print Agent, connect your Node.js cloud backend via{' '}
-                  <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
-                    VITE_API_BASE_URL
-                  </code>{' '}
-                  or deploy the full-stack server.
-                </span>
+            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-2.5 space-y-2.5 text-xs text-amber-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Info className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    <strong>Static Frontend Mode:</strong> Free Document Tools &amp; price
+                    estimation work right here. To enable live orders, UPI verification, Admin
+                    Dashboard, and Windows Print Agent, connect your Cloudflare Worker or Node.js
+                    backend URL (or set{' '}
+                    <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                      VITE_API_BASE_URL
+                    </code>
+                    ).
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowBackendForm((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-amber-900 px-2.5 py-1 font-semibold text-white hover:bg-amber-950 transition-colors cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    {showBackendForm ? 'Hide Setup' : 'Connect Backend URL'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={retryingBackend}
+                    onClick={() => fetchPublicBootstrap(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100 transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${retryingBackend ? 'animate-spin' : ''}`} />
+                    {retryingBackend ? 'Checking...' : 'Retry Backend'}
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={fetchPublicBootstrap}
-                className="rounded-md border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100 transition-colors shrink-0"
-              >
-                Retry Backend
-              </button>
+
+              {showBackendForm && (
+                <form
+                  onSubmit={handleSaveBackendUrl}
+                  className="flex flex-wrap items-center gap-2 pt-1 border-t border-amber-200/80"
+                >
+                  <input
+                    type="url"
+                    value={backendUrlInput}
+                    onChange={(e) => setBackendUrlInput(e.target.value)}
+                    placeholder="https://kb-smart-print.yourname.workers.dev"
+                    className="flex-1 min-w-[240px] rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={retryingBackend || !backendUrlInput.trim()}
+                    className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {retryingBackend ? 'Connecting...' : 'Save & Connect'}
+                  </button>
+                  {getSavedApiBaseUrl() && (
+                    <button
+                      type="button"
+                      disabled={retryingBackend}
+                      onClick={handleResetBackendUrl}
+                      className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </form>
+              )}
+
+              {backendCheckError && (
+                <p className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
+                  {backendCheckError}
+                </p>
+              )}
             </div>
           </div>
         )}
