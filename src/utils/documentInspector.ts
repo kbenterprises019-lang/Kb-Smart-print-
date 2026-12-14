@@ -1,14 +1,19 @@
-import JSZip from 'jszip';
-import mammoth from 'mammoth';
-import { PDFDocument } from 'pdf-lib';
-import * as pdfjsLib from 'pdfjs-dist';
 import { readSpreadsheetFile } from './spreadsheetXlsx';
 
-// Configure pdf.js worker via Vite-resolved URL
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+let pdfjsPromise: Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')> | null = null;
+
+async function getPdfJs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import('pdfjs-dist/legacy/build/pdf.mjs').then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
+        import.meta.url
+      ).toString();
+      return lib;
+    });
+  }
+  return pdfjsPromise;
+}
 
 export interface InspectedDocument {
   kind: 'pdf' | 'image' | 'word' | 'excel' | 'powerpoint' | 'other';
@@ -26,7 +31,7 @@ export async function inspectUploadedFile(file: File): Promise<InspectedDocument
   // 1. PDF inspection with exact page count and page-1 orientation
   if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
     try {
-      const buf = await file.arrayBuffer();
+      const [{ PDFDocument }, buf] = await Promise.all([import('pdf-lib'), file.arrayBuffer()]);
       const pdfDoc = await PDFDocument.load(buf, { ignoreEncryption: true });
       const pages = pdfDoc.getPages();
       const totalPages = Math.max(1, pages.length);
@@ -59,7 +64,8 @@ export async function inspectUploadedFile(file: File): Promise<InspectedDocument
   // 3. Word (.docx / .doc) inspection using mammoth safe text extraction
   if (lower.endsWith('.docx') || lower.endsWith('.doc')) {
     try {
-      const buf = await file.arrayBuffer();
+      const [mammothMod, buf] = await Promise.all([import('mammoth'), file.arrayBuffer()]);
+      const mammoth = mammothMod.default || mammothMod;
       const result = await mammoth.extractRawText({ arrayBuffer: buf });
       const rawText = result.value || '';
       const words = rawText.trim().split(/\s+/).filter(Boolean).length;
@@ -114,7 +120,8 @@ export async function inspectUploadedFile(file: File): Promise<InspectedDocument
   // 5. PowerPoint (.pptx / .ppt) inspection using JSZip
   if (lower.endsWith('.pptx') || lower.endsWith('.ppt')) {
     try {
-      const buf = await file.arrayBuffer();
+      const [jszipMod, buf] = await Promise.all([import('jszip'), file.arrayBuffer()]);
+      const JSZip = jszipMod.default || jszipMod;
       const zip = await JSZip.loadAsync(buf);
       const slidePaths = Object.keys(zip.files)
         .filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))
@@ -156,7 +163,7 @@ export async function renderPdfPageToDataUrl(
   pageNumber: number,
   scale = 1.35
 ): Promise<{ dataUrl: string; numPages: number }> {
-  const buf = await file.arrayBuffer();
+  const [pdfjsLib, buf] = await Promise.all([getPdfJs(), file.arrayBuffer()]);
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
   const pdf = await loadingTask.promise;
   const safePage = Math.max(1, Math.min(pdf.numPages, pageNumber));

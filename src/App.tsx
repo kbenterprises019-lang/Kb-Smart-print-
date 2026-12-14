@@ -1,15 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { FileText, Info, Printer, Search, Shield } from 'lucide-react';
-import { AdminDashboard, type AdminTab } from './components/AdminDashboard';
+import type { AdminTab } from './components/AdminDashboard';
 import { CustomerPrintPortal } from './components/CustomerPrintPortal';
-import { FreeToolsSuite } from './components/FreeToolsSuite';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { OrderTrackingView } from './components/OrderTrackingView';
 import {
   STATIC_FALLBACK_BOOTSTRAP,
   apiUrl,
   type PublicBootstrap,
 } from './utils/api';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const FreeToolsSuite = lazy(() =>
+  import('./components/FreeToolsSuite').then((m) => ({ default: m.FreeToolsSuite }))
+);
+const OrderTrackingView = lazy(() =>
+  import('./components/OrderTrackingView').then((m) => ({ default: m.OrderTrackingView }))
+);
 
 type AppView = 'print' | 'track' | 'tools' | 'admin';
 
@@ -238,16 +246,25 @@ export default function App() {
               />
             )}
 
-            {view === 'track' && <OrderTrackingView initialOrderId={trackingOrderId} />}
+            <Suspense
+              fallback={
+                <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 space-y-4">
+                  <div className="h-8 w-56 rounded-lg bg-slate-200 animate-pulse" />
+                  <div className="h-64 w-full rounded-2xl bg-slate-200 animate-pulse" />
+                </div>
+              }
+            >
+              {view === 'track' && <OrderTrackingView initialOrderId={trackingOrderId} />}
 
-            {view === 'tools' && <FreeToolsSuite />}
+              {view === 'tools' && <FreeToolsSuite />}
 
-            {view === 'admin' && (
-              <AdminDashboard
-                initialTab={adminInitialTab}
-                onPublicDataChanged={fetchPublicBootstrap}
-              />
-            )}
+              {view === 'admin' && (
+                <AdminDashboard
+                  initialTab={adminInitialTab}
+                  onPublicDataChanged={fetchPublicBootstrap}
+                />
+              )}
+            </Suspense>
           </>
         )}
       </main>
