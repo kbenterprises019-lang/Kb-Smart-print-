@@ -11,7 +11,7 @@ import {
 import QRCode from 'qrcode';
 import { formatINR } from '../shared/pricing';
 import type { PrintOrder } from '../shared/types';
-import { apiUrl } from '../utils/api';
+import { apiUrl, safeReadJson } from '../utils/api';
 
 interface OrderTrackingViewProps {
   initialOrderId?: string;
@@ -40,7 +40,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
         ? `orderId=${encodeURIComponent(trimmed.toUpperCase())}`
         : `phone=${encodeURIComponent(trimmed)}`;
       const res = await fetch(apiUrl(`/api/orders/track?${param}`));
-      const data = await res.json();
+      const data = await safeReadJson<{ orders?: PrintOrder[]; upiUri?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'No matching orders found.');
       setOrders(data.orders || []);
       setUpiUri(data.upiUri || '');
@@ -85,9 +85,9 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ utr: utrValue }),
       });
-      const data = await res.json();
+      const data = await safeReadJson<{ message?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not submit UTR.');
-      setUtrFeedback(data.message);
+      setUtrFeedback(data.message || 'UTR submitted.');
       setUtrValue('');
       runSearch(orderId);
     } catch (err) {

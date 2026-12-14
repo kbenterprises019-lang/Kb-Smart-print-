@@ -27,6 +27,42 @@ export function apiUrl(path: string): string {
 }
 
 /**
+ * Safely parses a Fetch Response as JSON without ever throwing cryptic
+ * "Unexpected end of JSON input" or "Unexpected token '<'" errors when a
+ * static host (e.g. GitHub Pages) or proxy returns HTML or an empty body.
+ */
+export async function safeReadJson<T = Record<string, unknown>>(res: Response): Promise<T> {
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+
+  if (!trimmed) {
+    if (res.ok) {
+      return {} as T;
+    }
+    throw new Error(
+      res.status === 413
+        ? 'Upload payload exceeded server limit. Please try again.'
+        : `Server returned an empty response (HTTP ${res.status}). Please retry.`
+    );
+  }
+
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const looksLikeHtml = trimmed.startsWith('<!') || trimmed.startsWith('<html') || trimmed.startsWith('<HTML');
+    if (looksLikeHtml && (res.status === 404 || res.status === 405 || res.status === 200)) {
+      throw new Error(
+        'Cloud backend is not connected on this host (static GitHub Pages mode). Connect your Node.js backend via VITE_API_BASE_URL or use the full-stack server URL for live orders, tracking, and admin.'
+      );
+    }
+    if (res.status === 413) {
+      throw new Error('Upload size exceeded proxy limit. Please retry.');
+    }
+    throw new Error(`Unexpected response from server (HTTP ${res.status}). Please try again.`);
+  }
+}
+
+/**
  * Converts root-relative static asset paths (like `/src/assets/images/...`) into
  * relative paths (`./src/assets/images/...`) so images resolve on both root domains
  * and GitHub Pages subpaths (`https://<user>.github.io/<repo>/`).

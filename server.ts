@@ -162,7 +162,7 @@ const ALLOWED_MIMES = new Set([
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per document
-const UPLOAD_CHUNK_BYTES = 5 * 1024 * 1024; // 5 MB chunks for reliable large uploads
+const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks for reliable large uploads across proxies
 
 interface StagedUploadRecord {
   id: string;
@@ -522,7 +522,7 @@ async function startServer() {
 
   app.post(
     '/api/uploads/:uploadId/chunk',
-    express.raw({ type: 'application/octet-stream', limit: '12mb' }),
+    express.raw({ type: '*/*', limit: '12mb' }),
     async (req, res) => {
       const uploadId = String(req.params.uploadId || '');
       if (!/^[a-f0-9]{32}$/.test(uploadId)) {
@@ -1960,6 +1960,26 @@ async function startServer() {
   app.post('/api/admin/files/cleanup', requireAdmin(['owner', 'manager']), (_req, res) => {
     const result = cleanupExpiredUploadedFiles();
     return res.json(result);
+  });
+
+  // Always return JSON for unmatched /api/* routes (never fall through to HTML SPA index)
+  app.use('/api', (_req, res) => {
+    return res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Return clean JSON on malformed JSON request bodies or unhandled Express/Multer errors
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!err) return next();
+    const errorObj = err as { status?: number; type?: string; message?: string };
+    const status = typeof errorObj.status === 'number' && errorObj.status >= 400 ? errorObj.status : 400;
+    if (req.path.startsWith('/api')) {
+      const msg =
+        errorObj.type === 'entity.parse.failed'
+          ? 'Invalid JSON request payload.'
+          : errorObj.message || 'Server request error.';
+      return res.status(status).json({ error: msg });
+    }
+    return next(err);
   });
 
   // =========================================================================

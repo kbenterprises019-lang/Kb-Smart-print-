@@ -27,7 +27,7 @@ import type {
   PromotionBanner,
   StaffMember,
 } from '../shared/types';
-import { apiUrl } from '../utils/api';
+import { apiUrl, safeReadJson } from '../utils/api';
 import { triggerBlobDownload } from '../utils/officeExporters';
 import { AdminConfigPanels } from './AdminConfigPanels';
 
@@ -96,7 +96,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   useEffect(() => {
     fetch(apiUrl('/api/auth/status'))
-      .then((r) => r.json())
+      .then((r) => safeReadJson<{ needsFirstRunSetup?: boolean }>(r))
       .then((data) => {
         setNeedsFirstRunSetup(Boolean(data.needsFirstRunSetup));
       })
@@ -119,7 +119,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setAdminUser(null);
         return;
       }
-      const data = await res.json();
+      const data = await safeReadJson<OverviewData & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not load dashboard.');
       setOverview(data);
       onPublicDataChanged();
@@ -152,8 +152,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, fullName, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Owner setup failed.');
+      const data = await safeReadJson<{
+        token?: string;
+        admin?: StaffMember;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.token || !data.admin) throw new Error(data.error || 'Owner setup failed.');
       setToken(data.token);
       setAdminUser(data.admin);
       setNeedsFirstRunSetup(false);
@@ -175,8 +179,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Invalid credentials.');
+      const data = await safeReadJson<{
+        token?: string;
+        admin?: StaffMember;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.token || !data.admin) throw new Error(data.error || 'Invalid credentials.');
       setToken(data.token);
       setAdminUser(data.admin);
       setPassword('');
@@ -214,7 +222,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         },
         body: JSON.stringify(body),
       });
-      const data = await res.json();
+      const data = await safeReadJson<{ error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Action failed.');
       setActionOrder(null);
       setActionInput1('');
@@ -232,14 +240,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const res = await fetch(
         apiUrl(`/api/admin/orders/${encodeURIComponent(orderId)}/mark-counter-completed`),
         {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ note: 'Physical print completed and verified at counter.' }),
-      });
-      const data = await res.json();
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ note: 'Physical print completed and verified at counter.' }),
+        }
+      );
+      const data = await safeReadJson<{ error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not update order.');
       await loadOverview();
       notify(`Order ${orderId} marked as completed.`);

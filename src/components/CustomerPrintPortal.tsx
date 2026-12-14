@@ -34,7 +34,7 @@ import type {
   PromotionBanner,
   PublicBranch,
 } from '../shared/types';
-import { apiUrl } from '../utils/api';
+import { apiUrl, safeReadJson } from '../utils/api';
 import { type InspectedDocument, inspectUploadedFile } from '../utils/documentInspector';
 import { AppDownloadModal } from './AppDownloadModal';
 import { BranchQrModal } from './BranchQrModal';
@@ -44,7 +44,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { PromotionsView } from './PromotionsView';
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per file
-const CHUNKED_UPLOAD_THRESHOLD_BYTES = 10 * 1024 * 1024; // Use 5 MB chunked streaming for files > 10 MB
+const CHUNKED_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024; // Use 2 MB chunked streaming for files > 4 MB
 
 function formatSizeLabel(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -162,9 +162,9 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           apiUrl(`/api/share-target/${encodeURIComponent(incomingShareId)}`)
         );
         if (!metaRes.ok) return;
-        const meta = (await metaRes.json()) as {
+        const meta = await safeReadJson<{
           files: Array<{ index: number; name: string; mimeType: string }>;
-        };
+        }>(metaRes);
         const fetched: File[] = [];
         for (const f of meta.files || []) {
           const blobRes = await fetch(
@@ -402,13 +402,17 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         totalSize: file.size,
       }),
     });
-    const initData = await initRes.json();
-    if (!initRes.ok) {
+    const initData = await safeReadJson<{
+      uploadId?: string;
+      chunkSize?: number;
+      error?: string;
+    }>(initRes);
+    if (!initRes.ok || !initData.uploadId) {
       throw new Error(initData.error || `Could not start large upload for ${file.name}.`);
     }
 
     const uploadId: string = initData.uploadId;
-    const chunkSize: number = initData.chunkSize || 5 * 1024 * 1024;
+    const chunkSize: number = initData.chunkSize || 2 * 1024 * 1024;
     let offset = 0;
 
     while (offset < file.size) {
@@ -419,7 +423,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         headers: { 'Content-Type': 'application/octet-stream' },
         body: chunkBlob,
       });
-      const chunkData = await chunkRes.json();
+      const chunkData = await safeReadJson<{ error?: string }>(chunkRes);
       if (!chunkRes.ok) {
         throw new Error(chunkData.error || `Failed while uploading ${file.name}.`);
       }
@@ -433,12 +437,12 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     const doneRes = await fetch(apiUrl(`/api/uploads/${encodeURIComponent(uploadId)}/complete`), {
       method: 'POST',
     });
-    const doneData = await doneRes.json();
-    if (!doneRes.ok) {
+    const doneData = await safeReadJson<{ stagedUploadId?: string; error?: string }>(doneRes);
+    if (!doneRes.ok || !doneData.stagedUploadId) {
       throw new Error(doneData.error || `Could not finalize upload for ${file.name}.`);
     }
     setUploadProgress({ fileName: file.name, percent: 100 });
-    return doneData.stagedUploadId as string;
+    return doneData.stagedUploadId;
   };
 
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
@@ -505,13 +509,13 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await safeReadJson<{ order?: PrintOrder; upiUri?: string; error?: string }>(res);
+      if (!res.ok || !data.order) {
         throw new Error(data.error || 'Could not create print order.');
       }
 
       setCreatedOrder(data.order);
-      setCreatedUpiUri(data.upiUri);
+      setCreatedUpiUri(data.upiUri || '');
       setUtrInput('');
       setUtrMessage(null);
       setUtrError(null);
@@ -539,10 +543,10 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           body: JSON.stringify({ utr: utrInput }),
         }
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not submit UTR reference.');
+      const data = await safeReadJson<{ order?: PrintOrder; message?: string; error?: string }>(res);
+      if (!res.ok || !data.order) throw new Error(data.error || 'Could not submit UTR reference.');
       setCreatedOrder(data.order);
-      setUtrMessage(data.message);
+      setUtrMessage(data.message || 'UTR submitted for bank verification.');
     } catch (err) {
       setUtrError(err instanceof Error ? err.message : 'Unable to submit UTR.');
     } finally {

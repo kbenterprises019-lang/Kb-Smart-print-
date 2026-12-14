@@ -35,7 +35,7 @@ import type {
   StaffMember,
   StaffRole,
 } from '../shared/types';
-import { apiUrl } from '../utils/api';
+import { apiUrl, safeReadJson } from '../utils/api';
 import { triggerBlobDownload } from '../utils/officeExporters';
 
 export interface AdminConfigPanelsProps {
@@ -164,7 +164,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
           rotateAgentKey,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Could not update branch printer config.');
       await onRefresh();
       onNotify(
@@ -225,7 +225,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         headers: authHeaders,
         body: JSON.stringify(priceForm),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to update pricing.');
       await onRefresh();
       onNotify('Printing rates updated. Existing orders preserve their original quoted prices.');
@@ -242,7 +242,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         headers: authHeaders,
         body: JSON.stringify(newBranch),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Could not add branch.');
       setNewBranch({
         name: '',
@@ -268,7 +268,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         headers: authHeaders,
         body: JSON.stringify(newPromo),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Could not add promotion.');
       setNewPromo({
         title: '',
@@ -328,7 +328,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
           branchIds: newStaff.role === 'owner' ? ['*'] : [newStaff.branchId],
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Could not create staff user.');
       setNewStaff({
         username: '',
@@ -352,7 +352,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         headers: authHeaders,
         body: JSON.stringify(payForm),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Could not save payment settings.');
       await onRefresh();
       onNotify('UPI payment & document retention settings saved.');
@@ -397,7 +397,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         headers: authHeaders,
         body: JSON.stringify({ fileName }),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Restore failed.');
       await onRefresh();
       onNotify(`Restored database from ${fileName} (automatic safety backup created first).`);
@@ -414,7 +414,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         headers: authHeaders,
         body: JSON.stringify({ snapshotJson: parsed }),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Restore failed.');
       await onRefresh();
       onNotify('Restored database from uploaded backup JSON.');
@@ -429,7 +429,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res);
       if (!res.ok) throw new Error(data.error || 'Cleanup failed.');
       await onRefresh();
       onNotify(`Retention cleanup complete: ${data.deletedFiles} expired file(s) purged.`);

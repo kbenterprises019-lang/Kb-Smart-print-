@@ -7,6 +7,7 @@ import {
   signInWithPopup,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { safeReadJson } from './api';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -168,12 +169,16 @@ export async function listDriveFiles(
     cachedAccessToken = null;
     throw new Error('Google Drive session expired. Please sign in with Google again.');
   }
-  const data = await res.json();
+  const data = await safeReadJson<{
+    files?: DriveFileItem[];
+    nextPageToken?: string;
+    error?: { message?: string };
+  }>(res);
   if (!res.ok) {
     throw new Error(data.error?.message || 'Unable to list files from Google Drive.');
   }
   return {
-    files: (data.files || []) as DriveFileItem[],
+    files: data.files || [],
     nextPageToken: data.nextPageToken,
   };
 }
@@ -260,7 +265,7 @@ export async function uploadFileToGoogleDriveResumable(
       continue;
     }
     if (putRes.ok) {
-      uploadedFile = (await putRes.json()) as DriveFileItem;
+      uploadedFile = await safeReadJson<DriveFileItem>(putRes);
       onProgress?.(100);
       break;
     }

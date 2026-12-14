@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ColorMode } from '../shared/types';
-import { apiUrl } from '../utils/api';
+import { apiUrl, safeReadJson } from '../utils/api';
 import {
   type DriveFileItem,
   downloadDriveFileAsBrowserFile,
@@ -192,12 +192,23 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
             mimeType: driveFile.mimeType,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
+        const data = await safeReadJson<{
+          stagedUploadId?: string;
+          originalName?: string;
+          mimeType?: string;
+          sizeBytes?: number;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.stagedUploadId) {
           throw new Error(data.error || 'Could not import large file from Google Drive.');
         }
         onImportComplete({
-          stagedUpload: data,
+          stagedUpload: {
+            stagedUploadId: data.stagedUploadId,
+            originalName: data.originalName || driveFile.name,
+            mimeType: data.mimeType || driveFile.mimeType,
+            sizeBytes: data.sizeBytes || sizeNum,
+          },
           targetColorMode,
         });
         onClose();
