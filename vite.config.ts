@@ -147,11 +147,12 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/, writes .nojekyll, and duplicates index.html -> 404.html
-      // so both root-domain hosting and GitHub Pages subpaths resolve cleanly.
+      // Copies src/assets into dist/, writes .nojekyll, duplicates index.html -> 404.html,
+      // and mirrors dist/ -> docs/ so GitHub Pages works via GitHub Actions, /docs branch, or root branch.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
+        enforce: 'post',
         closeBundle(error?: Error): void {
           if (error) {
             return;
@@ -168,6 +169,9 @@ export default defineConfig(() => {
           }
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
+            const docsDir = path.resolve(__dirname, 'docs');
+            fs.rmSync(docsDir, { recursive: true, force: true });
+            fs.cpSync(distDir, docsDir, { recursive: true, force: true });
           }
         },
       },
