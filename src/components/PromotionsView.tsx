@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check, Copy, Megaphone, Percent, Printer, Tag } from 'lucide-react';
 import type { PricingRule, PromotionBanner } from '../shared/types';
+import { resolveAssetUrl } from '../utils/api';
 
 interface PromotionsViewProps {
   promotions: PromotionBanner[];
@@ -117,7 +118,7 @@ export const PromotionsView: React.FC<PromotionsViewProps> = ({
                 <div className="relative aspect-[16/9] bg-slate-900 overflow-hidden">
                   {promo.mediaType === 'video' && promo.mediaUrl ? (
                     <video
-                      src={promo.mediaUrl}
+                      src={resolveAssetUrl(promo.mediaUrl)}
                       controls
                       muted
                       playsInline
@@ -125,7 +126,7 @@ export const PromotionsView: React.FC<PromotionsViewProps> = ({
                     />
                   ) : promo.mediaUrl ? (
                     <img
-                      src={promo.mediaUrl}
+                      src={resolveAssetUrl(promo.mediaUrl)}
                       alt={promo.title}
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover"

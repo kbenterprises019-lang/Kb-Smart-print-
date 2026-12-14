@@ -33,6 +33,7 @@ import type {
   PromotionBanner,
   PublicBranch,
 } from '../shared/types';
+import { apiUrl } from '../utils/api';
 import { type InspectedDocument, inspectUploadedFile } from '../utils/documentInspector';
 import { AppDownloadModal } from './AppDownloadModal';
 import { BranchQrModal } from './BranchQrModal';
@@ -137,7 +138,9 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
 
     (async () => {
       try {
-        const metaRes = await fetch(`/api/share-target/${encodeURIComponent(incomingShareId)}`);
+        const metaRes = await fetch(
+          apiUrl(`/api/share-target/${encodeURIComponent(incomingShareId)}`)
+        );
         if (!metaRes.ok) return;
         const meta = (await metaRes.json()) as {
           files: Array<{ index: number; name: string; mimeType: string }>;
@@ -145,7 +148,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         const fetched: File[] = [];
         for (const f of meta.files || []) {
           const blobRes = await fetch(
-            `/api/share-target/${encodeURIComponent(incomingShareId)}/${f.index}`
+            apiUrl(`/api/share-target/${encodeURIComponent(incomingShareId)}/${f.index}`)
           );
           if (!blobRes.ok) continue;
           const blob = await blobRes.blob();
@@ -157,7 +160,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
       } catch {
         // ignore transient share error
       } finally {
-        fetch(`/api/share-target/${encodeURIComponent(incomingShareId)}`, {
+        fetch(apiUrl(`/api/share-target/${encodeURIComponent(incomingShareId)}`), {
           method: 'DELETE',
         }).catch(() => {});
         if (!cancelled) {
@@ -348,7 +351,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         })
       );
 
-      const res = await fetch('/api/orders', {
+      const res = await fetch(apiUrl('/api/orders'), {
         method: 'POST',
         body: formData,
       });
@@ -377,11 +380,14 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     setUtrError(null);
     setUtrMessage(null);
     try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(createdOrder.id)}/submit-utr`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ utr: utrInput }),
-      });
+      const res = await fetch(
+        apiUrl(`/api/orders/${encodeURIComponent(createdOrder.id)}/submit-utr`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ utr: utrInput }),
+        }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not submit UTR reference.');
       setCreatedOrder(data.order);

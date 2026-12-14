@@ -1,94 +1,95 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FileText, Printer, Search, Shield } from 'lucide-react';
+import { FileText, Info, Printer, Search, Shield } from 'lucide-react';
 import { AdminDashboard, type AdminTab } from './components/AdminDashboard';
 import { CustomerPrintPortal } from './components/CustomerPrintPortal';
 import { FreeToolsSuite } from './components/FreeToolsSuite';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderTrackingView } from './components/OrderTrackingView';
-import type {
-  PaymentGatewaySettings,
-  PricingRule,
-  PromotionBanner,
-  PublicBranch,
-} from './shared/types';
+import {
+  STATIC_FALLBACK_BOOTSTRAP,
+  apiUrl,
+  type PublicBootstrap,
+} from './utils/api';
 
 type AppView = 'print' | 'track' | 'tools' | 'admin';
-
-interface PublicBootstrap {
-  pricing: PricingRule;
-  branches: PublicBranch[];
-  promotions: PromotionBanner[];
-  paymentSettings: PaymentGatewaySettings;
-}
 
 export default function App() {
   const [view, setView] = useState<AppView>('print');
   const [bootstrap, setBootstrap] = useState<PublicBootstrap | null>(null);
+  const [staticHostMode, setStaticHostMode] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [trackingOrderId, setTrackingOrderId] = useState<string>('');
   const [incomingShareId, setIncomingShareId] = useState<string | null>(null);
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('orders');
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   const openAdminAt = (tab: AdminTab) => {
     setAdminInitialTab(tab);
     setView('admin');
   };
 
+  const applyUrlParams = useCallback((branches: PublicBootstrap['branches']) => {
+    const params = new URLSearchParams(window.location.search);
+    const qrBranch = params.get('branch');
+    const qrOrder = params.get('order');
+    const targetView = params.get('view');
+    const targetTab = params.get('tab');
+    const shareId = params.get('shareId');
+
+    if (targetTab === 'printers') {
+      setAdminInitialTab('printers');
+    }
+
+    if (shareId && /^[a-f0-9]{32}$/.test(shareId)) {
+      setIncomingShareId(shareId);
+      setView('print');
+      const cleanedUrl = new URL(window.location.href);
+      cleanedUrl.searchParams.delete('shareId');
+      window.history.replaceState({}, '', cleanedUrl.toString());
+    } else if (qrOrder) {
+      setTrackingOrderId(qrOrder.toUpperCase());
+      setView('track');
+    } else if (
+      targetView === 'print' ||
+      targetView === 'track' ||
+      targetView === 'tools' ||
+      targetView === 'admin'
+    ) {
+      setView(targetView);
+    }
+
+    setSelectedBranchId((prev) => {
+      if (qrBranch) {
+        const matched = branches.find(
+          (b) =>
+            b.code.toUpperCase() === qrBranch.toUpperCase() ||
+            b.id.toLowerCase() === qrBranch.toLowerCase()
+        );
+        if (matched) return matched.id;
+      }
+      if (prev && branches.some((b) => b.id === prev)) return prev;
+      return branches[0]?.id || '';
+    });
+  }, []);
+
   const fetchPublicBootstrap = useCallback(async () => {
     try {
-      const res = await fetch('/api/public/bootstrap');
-      if (!res.ok) throw new Error('Unable to reach KB Smart Print cloud backend.');
+      const res = await fetch(apiUrl('/api/public/bootstrap'));
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        throw new Error('Static host mode');
+      }
       const data = (await res.json()) as PublicBootstrap;
       setBootstrap(data);
-      setLoadError(null);
-
-      // Honor ?branch=CODE, ?order=ID, ?view=print|track|tools|admin, ?tab=printers, and ?shareId=...
-      const params = new URLSearchParams(window.location.search);
-      const qrBranch = params.get('branch');
-      const qrOrder = params.get('order');
-      const targetView = params.get('view');
-      const targetTab = params.get('tab');
-      const shareId = params.get('shareId');
-
-      if (targetTab === 'printers') {
-        setAdminInitialTab('printers');
-      }
-
-      if (shareId && /^[a-f0-9]{32}$/.test(shareId)) {
-        setIncomingShareId(shareId);
-        setView('print');
-        const cleanedUrl = new URL(window.location.href);
-        cleanedUrl.searchParams.delete('shareId');
-        window.history.replaceState({}, '', cleanedUrl.toString());
-      } else if (qrOrder) {
-        setTrackingOrderId(qrOrder.toUpperCase());
-        setView('track');
-      } else if (
-        targetView === 'print' ||
-        targetView === 'track' ||
-        targetView === 'tools' ||
-        targetView === 'admin'
-      ) {
-        setView(targetView);
-      }
-
-      setSelectedBranchId((prev) => {
-        if (qrBranch) {
-          const matched = data.branches.find(
-            (b) =>
-              b.code.toUpperCase() === qrBranch.toUpperCase() ||
-              b.id.toLowerCase() === qrBranch.toLowerCase()
-          );
-          if (matched) return matched.id;
-        }
-        if (prev && data.branches.some((b) => b.id === prev)) return prev;
-        return data.branches[0]?.id || '';
-      });
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Service temporarily unavailable.');
+      setStaticHostMode(false);
+      applyUrlParams(data.branches);
+    } catch {
+      // On static-only hosts (such as GitHub Pages without VITE_API_BASE_URL),
+      // load the public catalog so the full UI and offline Free Document Tools work immediately.
+      setBootstrap((prev) => prev || STATIC_FALLBACK_BOOTSTRAP);
+      setStaticHostMode(true);
+      applyUrlParams(STATIC_FALLBACK_BOOTSTRAP.branches);
     }
-  }, []);
+  }, [applyUrlParams]);
 
   useEffect(() => {
     fetchPublicBootstrap();
@@ -181,18 +182,33 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1">
-        {loadError && !bootstrap ? (
-          <div className="mx-auto max-w-lg px-4 py-16 text-center space-y-4">
-            <p className="text-sm font-semibold text-red-700">{loadError}</p>
-            <button
-              type="button"
-              onClick={fetchPublicBootstrap}
-              className="rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white"
-            >
-              Retry Connection
-            </button>
+        {staticHostMode && (
+          <div className="border-b border-amber-200 bg-amber-50">
+            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+              <div className="flex items-center gap-2">
+                <Info className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  <strong>Static Frontend Mode:</strong> Free Document Tools &amp; price estimation
+                  work right here. To enable live orders, UPI verification, Admin Dashboard, and
+                  Windows Print Agent, connect your Node.js cloud backend via{' '}
+                  <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                    VITE_API_BASE_URL
+                  </code>{' '}
+                  or deploy the full-stack server.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={fetchPublicBootstrap}
+                className="rounded-md border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100 transition-colors shrink-0"
+              >
+                Retry Backend
+              </button>
+            </div>
           </div>
-        ) : !bootstrap ? (
+        )}
+
+        {!bootstrap ? (
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 space-y-4">
             <div className="h-8 w-64 rounded-lg bg-slate-200 animate-pulse" />
             <div className="h-44 w-full rounded-2xl bg-slate-200 animate-pulse" />

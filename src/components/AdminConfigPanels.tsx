@@ -35,6 +35,7 @@ import type {
   StaffMember,
   StaffRole,
 } from '../shared/types';
+import { apiUrl } from '../utils/api';
 import { triggerBlobDownload } from '../utils/officeExporters';
 
 export interface AdminConfigPanelsProps {
@@ -154,7 +155,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
     if (!edit) return;
     setSavingBranchId(branch.id);
     try {
-      const res = await fetch(`/api/admin/branches/${encodeURIComponent(branch.id)}`, {
+      const res = await fetch(apiUrl(`/api/admin/branches/${encodeURIComponent(branch.id)}`), {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
@@ -180,9 +181,12 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleDownloadAgentZip = async (branch: Branch) => {
     try {
-      const res = await fetch(`/api/admin/branches/${encodeURIComponent(branch.id)}/agent-zip`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await fetch(
+        apiUrl(`/api/admin/branches/${encodeURIComponent(branch.id)}/agent-zip`),
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
       if (!res.ok) throw new Error('Failed to generate Windows Print Agent ZIP.');
       const blob = await res.blob();
       triggerBlobDownload(blob, `kb-windows-print-agent-${branch.code.toLowerCase()}.zip`);
@@ -197,7 +201,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleDownloadMultiBranchSuite = async () => {
     setDownloadingSuite(true);
     try {
-      const res = await fetch('/api/admin/windows-suite-zip', {
+      const res = await fetch(apiUrl('/api/admin/windows-suite-zip'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error('Failed to generate 2-Branch Windows Installer Pack.');
@@ -216,7 +220,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleSavePricing = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/pricing', {
+      const res = await fetch(apiUrl('/api/admin/pricing'), {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(priceForm),
@@ -233,7 +237,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/branches', {
+      const res = await fetch(apiUrl('/api/admin/branches'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify(newBranch),
@@ -259,7 +263,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleCreatePromo = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/promotions', {
+      const res = await fetch(apiUrl('/api/admin/promotions'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify(newPromo),
@@ -270,7 +274,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         title: '',
         subtitle: '',
         mediaType: 'image',
-        mediaUrl: '/src/assets/images/kb_print_studio_banner_1797229323141.jpg',
+        mediaUrl: './src/assets/images/kb_print_studio_banner_1797229323141.jpg',
         discountCode: '',
         discountPercent: 0,
         ctaLabel: 'Apply Offer',
@@ -284,7 +288,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleTogglePromo = async (promo: PromotionBanner) => {
     try {
-      const res = await fetch(`/api/admin/promotions/${encodeURIComponent(promo.id)}`, {
+      const res = await fetch(apiUrl(`/api/admin/promotions/${encodeURIComponent(promo.id)}`), {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({ isActive: !promo.isActive }),
@@ -298,7 +302,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleDeletePromo = async (promoId: string) => {
     try {
-      const res = await fetch(`/api/admin/promotions/${encodeURIComponent(promoId)}`, {
+      const res = await fetch(apiUrl(`/api/admin/promotions/${encodeURIComponent(promoId)}`), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -313,7 +317,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/staff', {
+      const res = await fetch(apiUrl('/api/admin/staff'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -343,7 +347,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleSavePaymentSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/payment-settings', {
+      const res = await fetch(apiUrl('/api/admin/payment-settings'), {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(payForm),
@@ -359,7 +363,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleDownloadBackup = async () => {
     try {
-      const res = await fetch('/api/admin/backups/download', {
+      const res = await fetch(apiUrl('/api/admin/backups/download'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error('Could not download backup.');
@@ -373,7 +377,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleCreateBackup = async () => {
     try {
-      const res = await fetch('/api/admin/backups/create', {
+      const res = await fetch(apiUrl('/api/admin/backups/create'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ reason: 'manual_admin_snapshot' }),
@@ -388,7 +392,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleRestoreSnapshot = async (fileName: string) => {
     try {
-      const res = await fetch('/api/admin/backups/restore', {
+      const res = await fetch(apiUrl('/api/admin/backups/restore'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ fileName }),
@@ -405,7 +409,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleRestoreUpload = async (file: File) => {
     try {
       const parsed = JSON.parse(await file.text());
-      const res = await fetch('/api/admin/backups/restore', {
+      const res = await fetch(apiUrl('/api/admin/backups/restore'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ snapshotJson: parsed }),
@@ -421,7 +425,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
 
   const handleRunCleanup = async () => {
     try {
-      const res = await fetch('/api/admin/files/cleanup', {
+      const res = await fetch(apiUrl('/api/admin/files/cleanup'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });

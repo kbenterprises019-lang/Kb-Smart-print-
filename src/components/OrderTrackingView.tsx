@@ -11,6 +11,7 @@ import {
 import QRCode from 'qrcode';
 import { formatINR } from '../shared/pricing';
 import type { PrintOrder } from '../shared/types';
+import { apiUrl } from '../utils/api';
 
 interface OrderTrackingViewProps {
   initialOrderId?: string;
@@ -38,7 +39,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
       const param = isOrderId
         ? `orderId=${encodeURIComponent(trimmed.toUpperCase())}`
         : `phone=${encodeURIComponent(trimmed)}`;
-      const res = await fetch(`/api/orders/track?${param}`);
+      const res = await fetch(apiUrl(`/api/orders/track?${param}`));
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'No matching orders found.');
       setOrders(data.orders || []);
@@ -79,7 +80,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
   const handleSubmitUtr = async (orderId: string) => {
     setUtrFeedback(null);
     try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/submit-utr`, {
+      const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/submit-utr`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ utr: utrValue }),

@@ -27,6 +27,7 @@ import type {
   PromotionBanner,
   StaffMember,
 } from '../shared/types';
+import { apiUrl } from '../utils/api';
 import { triggerBlobDownload } from '../utils/officeExporters';
 import { AdminConfigPanels } from './AdminConfigPanels';
 
@@ -94,7 +95,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [actionInput2, setActionInput2] = useState('');
 
   useEffect(() => {
-    fetch('/api/auth/status')
+    fetch(apiUrl('/api/auth/status'))
       .then((r) => r.json())
       .then((data) => {
         setNeedsFirstRunSetup(Boolean(data.needsFirstRunSetup));
@@ -110,7 +111,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!token) return;
     setLoadingOverview(true);
     try {
-      const res = await fetch('/api/admin/overview', {
+      const res = await fetch(apiUrl('/api/admin/overview'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
@@ -146,7 +147,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/auth/bootstrap', {
+      const res = await fetch(apiUrl('/api/auth/bootstrap'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, fullName, password }),
@@ -169,7 +170,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
@@ -205,7 +206,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         body = { refundReference: actionInput1, reason: actionInput2 };
       }
 
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -228,7 +229,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleMarkCounterDone = async (orderId: string) => {
     if (!token) return;
     try {
-      const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/mark-counter-completed`, {
+      const res = await fetch(
+        apiUrl(`/api/admin/orders/${encodeURIComponent(orderId)}/mark-counter-completed`),
+        {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,

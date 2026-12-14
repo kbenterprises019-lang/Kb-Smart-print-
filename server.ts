@@ -288,6 +288,28 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', true);
 
+  // Optional CORS support when frontend is deployed separately (e.g., GitHub Pages)
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (allowedOrigins.length > 0) {
+    app.use((req, res, next) => {
+      const origin = (req.headers.origin || '').replace(/\/+$/, '');
+      if (origin && (allowedOrigins.includes('*') || allowedOrigins.includes(origin))) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Agent-Key,X-Branch-Id');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+    });
+  }
+
   // Raw body capture for payment webhook HMAC verification
   app.use(
     express.json({

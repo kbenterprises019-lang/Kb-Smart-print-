@@ -7,6 +7,9 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    // Relative base ensures assets, CSS, JS, and PWA files load on both root domains
+    // (https://print.kbenterprisess.co.in) and GitHub Pages subpaths (https://user.github.io/repo/).
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -14,7 +17,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
-          id: '/',
+          id: './',
           name: 'KB Smart Print – Smart Print & Digital Services',
           short_name: 'KB Print',
           description:
@@ -22,23 +25,23 @@ export default defineConfig(() => {
           theme_color: '#0F172A',
           background_color: '#F8FAFC',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: './pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: './pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: './pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -49,26 +52,26 @@ export default defineConfig(() => {
               name: 'Print Documents',
               short_name: 'Print',
               description: 'Upload PDF, Word, Excel, PowerPoint, or images for printing',
-              url: '/?view=print',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              url: './?view=print',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'Free Document Tools',
               short_name: 'Free Tools',
               description: 'Word, Excel, PowerPoint editors, PDF merge/split/compress & image tools',
-              url: '/?view=tools',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              url: './?view=tools',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'Track Print Order',
               short_name: 'Track',
               description: 'Check live print queue status by Order ID',
-              url: '/?view=track',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              url: './?view=track',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
           ],
           share_target: {
-            action: '/share-target',
+            action: './share-target',
             method: 'POST',
             enctype: 'multipart/form-data',
             params: {
@@ -144,9 +147,8 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets into dist/, writes .nojekyll, and duplicates index.html -> 404.html
+      // so both root-domain hosting and GitHub Pages subpaths resolve cleanly.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -159,6 +161,13 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+          const indexHtml = path.join(distDir, 'index.html');
+          if (fs.existsSync(indexHtml)) {
+            fs.copyFileSync(indexHtml, path.join(distDir, '404.html'));
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
           }
         },
       },
