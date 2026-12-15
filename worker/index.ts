@@ -71,7 +71,7 @@ import {
 import type { SessionPayload, WorkerEnv, WorkerExecutionContext } from './types.ts';
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per document
-const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks (exact multiple of 256 KB for Google Drive Resumable API)
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB chunks, aligned to Google Drive's 256 KiB requirement
 const STAGED_UPLOAD_TTL_MS = 60 * 60 * 1000; // 60 minutes
 const SHARE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const LEASE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
