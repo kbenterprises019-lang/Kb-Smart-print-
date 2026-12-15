@@ -49,6 +49,10 @@ export function getSavedApiBaseUrl(): string {
 }
 
 export function getApiBaseUrl(): string {
+  // Public Pages deployment must use the trusted production backend on every device.
+  if (typeof window !== 'undefined' && window.location.hostname === 'kb-smart-print.pages.dev') {
+    return 'https://kb-smart-print-api.kbenterprises019.workers.dev';
+  }
   return getSavedApiBaseUrl() || BUILD_TIME_API_BASE;
 }
 
