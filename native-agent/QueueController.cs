@@ -90,14 +90,27 @@ namespace KB.SmartPrint {
                         ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, doc.Slots, doc.Paper, doc.Landscape);
                 }
                 foreach (var doc in docs) {
+                    var before = SpoolerMonitor.ReadJobs(doc.Printer);
                     submitted = true;
                     journal.Reserve(branchId, orderId, doc.Id);
                     PrintEngine.SubmitPdf(engine, doc.File, doc.Printer, doc.Copies, doc.Paper,
                         doc.Color, doc.Landscape, doc.Duplex, doc.ShortEdge, doc.Range);
+                    var deadline = DateTime.UtcNow.AddSeconds(30);
+                    bool confirmed = false;
+                    int? matchedId = null;
+                    while (DateTime.UtcNow < deadline) {
+                        var match = SpoolerMonitor.MatchNewJob(before, SpoolerMonitor.ReadJobs(doc.Printer), doc.File);
+                        if (match != null) {
+                            if (matchedId.HasValue && matchedId.Value != match.Id) break;
+                            matchedId = match.Id;
+                            if (SpoolerMonitor.HasReportedCompletion(match)) { confirmed = true; break; }
+                        }
+                        await Task.Delay(500).ConfigureAwait(false);
+                    }
+                    if (!confirmed) throw new IOException("Spooler completion not confirmed; reconciliation required.");
                 }
-                // Physical completion cannot be inferred from PDF engine exit.
                 reporting = true;
-                await cloud.Report(orderId, token, false, "PDF jobs submitted to spooler; physical completion requires reconciliation until spooler tracking is integrated. Do not reprint blindly.").ConfigureAwait(false);
+                await cloud.Report(orderId, token, true, "Windows spooler explicitly reported completion for all matched jobs; physical output not independently verified.").ConfigureAwait(false);
             } catch (Exception) {
                 if (!reporting && !String.IsNullOrEmpty(orderId) && !String.IsNullOrEmpty(token)) {
                     try { await cloud.Report(orderId, token, false, submitted ?
