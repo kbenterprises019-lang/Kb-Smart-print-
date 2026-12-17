@@ -982,7 +982,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
             s.duplexEdge === 'long-edge' || s.duplexEdge === 'short-edge' ? s.duplexEdge : 'auto',
           copies: Math.max(1, Math.min(500, Math.floor(Number(s.copies) || 1))),
           pageRange: String(s.pageRange || 'all').trim().slice(0, 80) || 'all',
-          pagesPerSheet: [1, 2, 4, 6, 9].includes(Number(s.pagesPerSheet))
+          pagesPerSheet: [1, 2, 4, 6, 9, 16].includes(Number(s.pagesPerSheet))
             ? (Number(s.pagesPerSheet) as PrintDocumentSettings['pagesPerSheet'])
             : 1,
         };
