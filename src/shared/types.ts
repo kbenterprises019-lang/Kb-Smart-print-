@@ -3,7 +3,7 @@ export type ColorMode = 'bw' | 'color';
 export type PrintSides = 'single' | 'double';
 export type PageOrientation = 'auto' | 'portrait' | 'landscape';
 export type DuplexEdge = 'auto' | 'long-edge' | 'short-edge';
-export type PagesPerSheet = 1 | 2 | 4 | 6 | 9;
+export type PagesPerSheet = 1 | 2 | 4 | 6 | 9 | 16;
 
 export type StaffRole = 'owner' | 'manager' | 'operator';
 
