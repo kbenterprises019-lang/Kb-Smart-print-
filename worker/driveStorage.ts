@@ -175,11 +175,32 @@ export async function getStorageDriveAccessToken(env: WorkerEnv): Promise<string
  * Initiates a Google Drive Resumable Upload session capable of streaming up to 1 GB+
  * in 2 MB chunks (exact multiple of 256 KB as required by Google Drive API).
  */
+export async function getDriveQuota(env: WorkerEnv): Promise<{ usedBytes: number; limitBytes: number; percent: number; status: 'normal' | 'warning' | 'cleanup' | 'restricted' }> {
+  const token = await getStorageDriveAccessToken(env);
+  const res = await fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Unable to check cloud storage capacity.');
+  const data = await res.json() as { storageQuota?: { usage?: string; limit?: string } };
+  const usedBytes = Number(data.storageQuota?.usage);
+  const limitBytes = Number(data.storageQuota?.limit);
+  if (!Number.isSafeInteger(usedBytes) || usedBytes < 0 || !Number.isSafeInteger(limitBytes) || limitBytes <= 0) {
+    throw new Error('Cloud storage capacity is unavailable.');
+  }
+  const percent = usedBytes / limitBytes * 100;
+  return { usedBytes, limitBytes, percent, status: percent >= 95 ? 'restricted' : percent >= 85 ? 'cleanup' : percent >= 70 ? 'warning' : 'normal' };
+}
+
 export async function initiateDriveResumableUpload(
   env: WorkerEnv,
   opts: { fileName: string; mimeType: string; totalSize: number }
 ): Promise<string> {
   const accessToken = await getStorageDriveAccessToken(env);
+  const quota = await getDriveQuota(env);
+  if (!Number.isSafeInteger(opts.totalSize) || opts.totalSize <= 0 ||
+      quota.usedBytes + opts.totalSize > Math.floor(quota.limitBytes * 0.95)) {
+    throw new Error('Cloud storage is temporarily full. Please try again later or contact the shop.');
+  }
   const folderId = (env.GOOGLE_DRIVE_FOLDER_ID || '').trim();
 
   const metadata: Record<string, unknown> = {
