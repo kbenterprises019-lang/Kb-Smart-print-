@@ -19,6 +19,11 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Compile native development agent
         run: dotnet build native-agent/KB-Smart-Print.csproj --configuration Release
+      - name: Test duplicate submission journal
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath 'native-agent/bin/Release/net48/KB-Smart-Print.exe' -ArgumentList '--test-journal' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Journal regression failed' }
       - name: Upload development build
         uses: actions/upload-artifact@v4
         with:
