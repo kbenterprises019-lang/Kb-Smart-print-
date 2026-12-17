@@ -211,6 +211,20 @@ function releaseOrderAfterVerifiedPayment(
   });
 }
 
+// Atomically release only an unpaid order with a globally unused verified UTR.
+async function persistVerifiedRelease(env: WorkerEnv, order: PrintOrder): Promise<boolean> {
+  const utr = String(order.payment.verifiedBankUtr || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (utr.length < 8 || utr.length > 36) return false;
+  order.payment.verifiedBankUtr = utr;
+  const result = await env.DB.prepare(`UPDATE orders SET payment_status = ?, print_status = ?, updated_at = ?, order_json = ?
+    WHERE id = ? AND payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
+    AND print_status = 'AWAITING_PAYMENT'
+    AND NOT EXISTS (SELECT 1 FROM orders AS other WHERE other.id <> ?
+      AND upper(replace(replace(replace(coalesce(json_extract(other.order_json, '$.payment.verifiedBankUtr'), ''), ' ', ''), '-', ''), '/', '')) = ?)`)
+    .bind(order.paymentStatus, order.printStatus, order.updatedAt, JSON.stringify(order), order.id, order.id, utr).run();
+  return Number(result.meta.changes || 0) === 1;
+}
+
 async function requireAdmin(
   request: Request,
   env: WorkerEnv,
@@ -1215,7 +1229,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     const order = await findOrderById(env.DB, orderId);
     if (!order) return withCors(jsonResponse({ error: 'Order not found.' }, 404));
 
-    if (typeof amount === 'number' && Math.abs(amount - order.totalAmount) > 0.01) {
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || Math.round(amount * 100) !== Math.round(order.totalAmount * 100) || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
       return withCors(
         jsonResponse({ error: 'Paid amount does not match quoted order total.' }, 400)
       );
@@ -1230,7 +1244,9 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         'UPI Payment Gateway Webhook',
         'webhook_hmac'
       );
-      await saveOrder(env.DB, order);
+      if (!(await persistVerifiedRelease(env, order))) {
+        return withCors(jsonResponse({ error: 'Duplicate UTR or order no longer eligible for payment approval.' }, 409));
+      }
     }
 
     return withCors(
@@ -1770,7 +1786,9 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         `${admin.fullName} (${admin.role})`,
         'admin_bank_reconciliation'
       );
-      await saveOrder(env.DB, order);
+      if (!(await persistVerifiedRelease(env, order))) {
+        return withCors(jsonResponse({ error: 'Duplicate UTR or order no longer eligible for payment approval.' }, 409));
+      }
       return withCors(jsonResponse({ order }));
     }
 
