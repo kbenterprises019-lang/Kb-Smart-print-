@@ -53,14 +53,15 @@ namespace KB.SmartPrint {
                     if (!installed.Contains(printer)) throw new InvalidOperationException("Assigned printer unavailable.");
                     string ext = Path.GetExtension(Field(doc, "originalName")).ToLowerInvariant();
                     bool image = ext == ".jpg" || ext == ".jpeg" || ext == ".png";
-                    if (ext != ".pdf" && !image)
+                    bool word = ext == ".docx";
+                    if (ext != ".pdf" && !image && !word)
                         throw new InvalidOperationException("Document conversion required before printing.");
                     int slots = Convert.ToInt32(settings["pagesPerSheet"]);
                     if (slots != 1)
                         throw new InvalidOperationException("Multi-up grouping requires validated order layout integration.");
                     var item = new Document {
                         Id = Field(doc, "id"), File = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".pdf"),
-                        SourceFile = image ? Path.Combine(folder, Guid.NewGuid().ToString("N") + ext) : null,
+                        SourceFile = (image || word) ? Path.Combine(folder, Guid.NewGuid().ToString("N") + ext) : null,
                         Slots = slots, Printer = printer, Paper = Field(settings, "paperSize"), Range = Field(settings, "pageRange").Trim(),
                         Copies = Convert.ToInt32(settings["copies"]), Color = Field(settings, "colorMode") != "bw",
                         Landscape = Field(doc, "resolvedOrientation") == "landscape", Duplex = Field(settings, "sides") == "double",
@@ -86,7 +87,9 @@ namespace KB.SmartPrint {
                 }
                 foreach (var doc in docs) {
                     await cloud.Download(orderId, doc.Id, token, doc.SourceFile ?? doc.File).ConfigureAwait(false);
-                    if (doc.SourceFile != null)
+                    if (doc.SourceFile != null && String.Equals(Path.GetExtension(doc.SourceFile), ".docx", StringComparison.OrdinalIgnoreCase))
+                        WordPreparation.Prepare(doc.SourceFile, doc.File);
+                    else if (doc.SourceFile != null)
                         ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, doc.Slots, doc.Paper, doc.Landscape);
                 }
                 foreach (var doc in docs) {
