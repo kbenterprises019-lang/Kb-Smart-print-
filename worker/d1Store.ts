@@ -905,6 +905,10 @@ export async function restoreFromDatabaseState(
     throw new Error('Backup JSON is missing required KB Smart Print collections.');
   }
 
+  // Full restore can resurrect already printed orders or erase payment history.
+  // Until maintenance-mode reconciliation is implemented, fail closed.
+  throw new Error('Full database restore is temporarily disabled to protect verified payments and prevent duplicate printing.');
+
   await createBackupSnapshot(db, env, 'pre_restore');
 
   await db.batch([
