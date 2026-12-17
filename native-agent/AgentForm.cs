@@ -19,7 +19,7 @@ namespace KB.SmartPrint {
         private bool busy, exiting;
         public AgentForm() {
             Text = "KB Smart Print - Branch Setup";
-            ClientSize = new Size(500, 340);
+            ClientSize = new Size(540, 460);
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16) };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -45,6 +45,21 @@ namespace KB.SmartPrint {
                     canon.SelectedItem = oldCanon; epson.SelectedItem = oldEpson;
                     status.Text = "Local printer detection completed. No print submitted.";
                 } catch { status.Text = "Printer detection failed. Check Windows printer settings."; }
+            };
+            var localTest = new Button { Text = "Check local print readiness", AutoSize = true };
+            panel.Controls.Add(localTest); panel.SetColumnSpan(localTest, 2);
+            localTest.Click += (s,e) => {
+                try {
+                    var c = new System.Drawing.Printing.PrinterSettings { PrinterName = Convert.ToString(canon.SelectedItem) };
+                    var p = new System.Drawing.Printing.PrinterSettings { PrinterName = Convert.ToString(epson.SelectedItem) };
+                    bool canonReady = !String.IsNullOrEmpty(Convert.ToString(canon.SelectedItem)) && c.IsValid;
+                    bool epsonReady = !String.IsNullOrEmpty(Convert.ToString(epson.SelectedItem)) && p.IsValid;
+                    status.Text = "Canon queue: " + (canonReady ? "available" : "not selected or invalid") +
+                        (canonReady ? (c.CanDuplex ? " (duplex supported)" : " (no duplex)") : "") +
+                        "; Epson queue: " + (epsonReady ? "available" : "not selected or invalid") +
+                        "; PDF engine: " + (System.IO.File.Exists(FindPdfEngine()) ? "found" : "missing") +
+                        ". No print submitted.";
+                } catch { status.Text = "Local readiness check failed. No print submitted."; }
             };
             activate.Text = "Validate and save"; activate.AutoSize = true;
             panel.Controls.Add(activate); panel.SetColumnSpan(activate, 2);
