@@ -40,6 +40,24 @@ namespace KB.SmartPrint {
                 return "online";
             }
         }
+        // Correlate only a unique newly observed job with the randomized PDF filename.
+        // Missing, disappearing or ambiguous jobs never imply success.
+        public static JobSnapshot MatchNewJob(JobSnapshot[] before, JobSnapshot[] after, string pdfPath) {
+            var previous = new HashSet<int>();
+            foreach (var job in before) previous.Add(job.Id);
+            string expected = System.IO.Path.GetFileName(pdfPath);
+            string stem = System.IO.Path.GetFileNameWithoutExtension(pdfPath);
+            JobSnapshot match = null;
+            foreach (var job in after) {
+                if (previous.Contains(job.Id) || String.IsNullOrEmpty(job.Name)) continue;
+                string name = System.IO.Path.GetFileName(job.Name);
+                if (!String.Equals(name, expected, StringComparison.OrdinalIgnoreCase) &&
+                    !String.Equals(name, stem, StringComparison.OrdinalIgnoreCase)) continue;
+                if (match != null) return null;
+                match = job;
+            }
+            return match;
+        }
         // Only explicit positive spooler status is evidence of completion.
         // A disappearing job is ambiguous, and driver status is not proof of physical output.
         public static bool HasReportedCompletion(JobSnapshot job) {
