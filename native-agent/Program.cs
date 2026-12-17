@@ -23,7 +23,12 @@ namespace KB.SmartPrint {
                 try {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-                    Application.Run(new AgentForm());
+                    var form = new AgentForm();
+                    if (Array.IndexOf(args, "--background") >= 0) {
+                        form.ShowInTaskbar = false;
+                        form.Shown += (sender, e) => { form.Hide(); form.ShowInTaskbar = true; };
+                    }
+                    Application.Run(form);
                 } finally { mutex.ReleaseMutex(); }
             }
         }
