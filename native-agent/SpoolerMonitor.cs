@@ -34,7 +34,7 @@ namespace KB.SmartPrint {
                 queue.Refresh();
                 if (queue.IsOffline || queue.IsNotAvailable) return "offline";
                 if (queue.IsPaperJammed) return "paper_jam";
-                if (queue.IsTonerLow || queue.IsOutOfToner) return "low_ink";
+                if (queue.IsTonerLow || (queue.QueueStatus & PrintQueueStatus.NoToner) != 0) return "low_ink";
                 if (queue.IsInError || queue.IsOutOfPaper || queue.IsDoorOpened || queue.IsPaused) return "error";
                 if (queue.IsPrinting || queue.IsBusy) return "busy";
                 return "online";
