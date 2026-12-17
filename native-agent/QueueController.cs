@@ -18,7 +18,8 @@ namespace KB.SmartPrint {
             object value; return data.TryGetValue(key, out value) ? Convert.ToString(value) : "";
         }
         private sealed class Document {
-            public string Id, File, Printer, Paper, Range;
+            public string Id, File, Printer, Paper, Range, SourceFile;
+            public int Slots;
             public int Copies;
             public bool Color, Landscape, Duplex, ShortEdge;
         }
@@ -45,13 +46,17 @@ namespace KB.SmartPrint {
                     var route = Field(doc, "routedPrinterId");
                     var printer = route == "canon-ir-6575" ? canon : route == "epson-l3110" ? epson : "";
                     if (!installed.Contains(printer)) throw new InvalidOperationException("Assigned printer unavailable.");
-                    if (!String.Equals(Path.GetExtension(Field(doc, "originalName")), ".pdf", StringComparison.OrdinalIgnoreCase))
+                    string ext = Path.GetExtension(Field(doc, "originalName")).ToLowerInvariant();
+                    bool image = ext == ".jpg" || ext == ".jpeg" || ext == ".png";
+                    if (ext != ".pdf" && !image)
                         throw new InvalidOperationException("Document conversion required before printing.");
-                    if (Field(settings, "pagesPerSheet") != "1")
-                        throw new InvalidOperationException("Multi-up PDF preparation required before printing.");
+                    int slots = Convert.ToInt32(settings["pagesPerSheet"]);
+                    if (slots != 1)
+                        throw new InvalidOperationException("Multi-up grouping requires validated order layout integration.");
                     var item = new Document {
                         Id = Field(doc, "id"), File = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".pdf"),
-                        Printer = printer, Paper = Field(settings, "paperSize"), Range = Field(settings, "pageRange").Trim(),
+                        SourceFile = image ? Path.Combine(folder, Guid.NewGuid().ToString("N") + ext) : null,
+                        Slots = slots, Printer = printer, Paper = Field(settings, "paperSize"), Range = Field(settings, "pageRange").Trim(),
                         Copies = Convert.ToInt32(settings["copies"]), Color = Field(settings, "colorMode") != "bw",
                         Landscape = Field(doc, "resolvedOrientation") == "landscape", Duplex = Field(settings, "sides") == "double",
                         ShortEdge = Field(doc, "resolvedDuplexEdge") == "short-edge"
@@ -69,7 +74,11 @@ namespace KB.SmartPrint {
                     docs.Add(item);
                 }
                 if (docs.Count == 0) throw new InvalidOperationException("Empty order.");
-                foreach (var doc in docs) await cloud.Download(orderId, doc.Id, token, doc.File).ConfigureAwait(false);
+                foreach (var doc in docs) {
+                    await cloud.Download(orderId, doc.Id, token, doc.SourceFile ?? doc.File).ConfigureAwait(false);
+                    if (doc.SourceFile != null)
+                        ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, doc.Slots, doc.Paper, doc.Landscape);
+                }
                 foreach (var doc in docs) {
                     submitted = true;
                     PrintEngine.SubmitPdf(engine, doc.File, doc.Printer, doc.Copies, doc.Paper,
