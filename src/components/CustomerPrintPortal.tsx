@@ -22,6 +22,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import { createPhotoSheet } from '../utils/photoSheet';
 import { calculateDocumentQuote, calculateOrderTotals, formatINR } from '../shared/pricing';
 import type {
   DuplexEdge,
@@ -105,6 +106,9 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   onOpenAdmin,
   onOrderCreatedNavigateTrack,
 }) => {
+  const [photoSlots, setPhotoSlots] = useState<2 | 4 | 6 | 9 | 16>(16);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const bwFileInputRef = useRef<HTMLInputElement | null>(null);
   const colorFileInputRef = useRef<HTMLInputElement | null>(null);
   const [docs, setDocs] = useState<QueuedLocalDoc[]>([]);
@@ -978,6 +982,35 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
               </div>
             </div>
           )}
+
+          <section className="rounded-xl border border-slate-200 bg-white p-3 mb-4">
+            <label className="text-sm font-semibold">Combine photos on one A4 colour sheet</label>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <select aria-label="Photos per sheet" value={photoSlots} disabled={photoBusy}
+                onChange={e => setPhotoSlots(Number(e.target.value) as 2 | 4 | 6 | 9 | 16)}
+                className="rounded border px-3 py-2">
+                {[2,4,6,9,16].map(n => <option key={n} value={n}>{n}-in-1</option>)}
+              </select>
+              <button type="button" disabled={photoBusy || !!inspectingSection || docs.length >= 20}
+                onClick={() => photoInputRef.current?.click()} className="rounded bg-blue-600 px-3 py-2 text-white disabled:opacity-50">
+                {photoBusy ? 'Preparing sheet...' : 'Select photos'}
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 mt-1">JPG/PNG, 2 to {photoSlots} photos, up to 32 MB combined. Adds one PDF to your existing print order.</p>
+            <input ref={photoInputRef} type="file" multiple accept=".jpg,.jpeg,.png" className="hidden"
+              onChange={async e => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = '';
+                if (!files.length || photoBusy) return;
+                setPhotoBusy(true);
+                try {
+                  const sheet = await createPhotoSheet(files, photoSlots);
+                  await handleFilesSelected([sheet], 'color');
+                } catch (err) {
+                  setUploadError(err instanceof Error ? err.message : 'Photo preparation failed.');
+                } finally { setPhotoBusy(false); }
+              }} />
+          </section>
 
           {/* Hidden File Inputs for Each Section */}
           <input
