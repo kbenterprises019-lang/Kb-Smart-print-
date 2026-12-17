@@ -1203,11 +1203,16 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         return withCors(jsonResponse({ error: `Order "${orderId}" not found.` }, 404));
       }
       const branch = await findBranchByIdOrCode(env.DB, order.branchId);
-      const upiUri = `upi://pay?pa=${encodeURIComponent(order.payment.upiVpa)}&pn=${encodeURIComponent(order.payment.merchantName)}&am=${order.totalAmount.toFixed(2)}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=${encodeURIComponent(`KB Smart Print ${order.id}`)}`;
+      const expiry = Date.parse(order.createdAt) + 15 * 60 * 1000;
+      const paymentExpired = !Number.isFinite(expiry) || Date.now() >= expiry;
+      const canPay = !paymentExpired && order.paymentStatus === 'AWAITING_PAYMENT' && order.printStatus === 'AWAITING_PAYMENT';
+      const upiUri = canPay ? `upi://pay?pa=${encodeURIComponent(order.payment.upiVpa)}&pn=${encodeURIComponent(order.payment.merchantName)}&am=${order.totalAmount.toFixed(2)}&cu=INR&tr=${encodeURIComponent(order.id)}&tn=${encodeURIComponent(`KB Smart Print ${order.id}`)}` : '';
       return withCors(
         jsonResponse({
           orders: [sanitizeOrderForCustomer(order)],
           upiUri,
+          paymentExpired,
+          paymentExpiresAt: Number.isFinite(expiry) ? new Date(expiry).toISOString() : null,
           branchOnline: branch?.agentStatus === 'online',
         })
       );
