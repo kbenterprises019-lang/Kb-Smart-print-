@@ -1142,14 +1142,18 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         })
       );
     }
+    if (!['AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'].includes(order.paymentStatus) ||
+        order.printStatus !== 'AWAITING_PAYMENT') {
+      return withCors(jsonResponse({ error: 'Order is not eligible for payment submission.' }, 409));
+    }
     const body = await readJsonBody<{ utr?: string }>(request);
     if (!body) return withCors(jsonResponse({ error: 'Invalid JSON request payload.' }, 400));
 
     const utr = String(body.utr || '')
       .replace(/[^a-zA-Z0-9]/g, '')
       .trim()
-      .slice(0, 32);
-    if (utr.length < 8) {
+      .toUpperCase();
+    if (utr.length < 8 || utr.length > 32) {
       return withCors(
         jsonResponse(
           {
@@ -1161,6 +1165,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       );
     }
 
+    const previousUpdatedAt = order.updatedAt;
     const now = new Date().toISOString();
     order.payment.customerSubmittedUtr = utr;
     order.paymentStatus = 'SUBMITTED_PENDING_VERIFICATION';
@@ -1171,7 +1176,12 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       action: 'UTR_SUBMITTED',
       note: `Submitted UTR ${utr} for bank verification. Print job remains held until verified settlement.`,
     });
-    await saveOrder(env.DB, order);
+    const updated = await env.DB.prepare(`UPDATE orders SET payment_status = ?, updated_at = ?, order_json = ?
+      WHERE id = ? AND payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
+      AND print_status = 'AWAITING_PAYMENT' AND updated_at = ?`)
+      .bind(order.paymentStatus, now, JSON.stringify(order), order.id, previousUpdatedAt).run();
+    if (Number(updated.meta?.changes || 0) !== 1)
+      return withCors(jsonResponse({ error: 'Order changed; refresh its status before retrying.' }, 409));
 
     return withCors(
       jsonResponse({
