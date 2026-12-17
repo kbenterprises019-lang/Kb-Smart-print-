@@ -909,35 +909,8 @@ export async function restoreFromDatabaseState(
     throw new Error('Backup JSON is missing required KB Smart Print collections.');
   }
 
-  // Full restore can resurrect already printed orders or erase payment history.
-  // Until maintenance-mode reconciliation is implemented, fail closed.
+  // Full restore is deliberately unavailable while live order reconciliation is pending.
   throw new Error('Full database restore is temporarily disabled to protect verified payments and prevent duplicate printing.');
-
-  await createBackupSnapshot(db, env, 'pre_restore');
-
-  await db.batch([
-    db.prepare('DELETE FROM branches'),
-    db.prepare('DELETE FROM promotions'),
-    db.prepare('DELETE FROM staff'),
-    db.prepare('DELETE FROM orders'),
-  ]);
-
-  await savePricing(db, state.pricing);
-  if (state.paymentSettings) {
-    await savePaymentSettings(db, state.paymentSettings);
-  }
-  for (const b of state.branches) {
-    await upsertBranch(db, b);
-  }
-  for (const p of state.promotions || []) {
-    await upsertPromotion(db, p);
-  }
-  for (const s of state.staff || []) {
-    await upsertStaff(db, s);
-  }
-  for (const o of state.orders || []) {
-    await saveOrder(db, o);
-  }
 }
 
 export async function restoreBackupByFileName(
@@ -959,4 +932,31 @@ export async function restoreBackupByFileName(
     throw new Error('Backup snapshot contains invalid JSON.');
   }
   await restoreFromDatabaseState(db, env, parsed);
+}
+
+export async function recoverPaymentLedger(db: D1Database, candidate: unknown): Promise<number> {
+  const state = candidate as Partial<DatabaseState>;
+  if (!state || !Array.isArray(state.verifiedPaymentLedger))
+    throw new Error('Backup does not contain a verified payment ledger.');
+  const rows = state.verifiedPaymentLedger;
+  if (rows.length > 10000) throw new Error('Ledger recovery requires smaller batches.');
+  const seen = new Map<string, string>();
+  for (const row of rows) {
+    if (!row || typeof row.utr !== 'string' || !/^[A-Z0-9]{8,36}$/.test(row.utr) ||
+        typeof row.order_id !== 'string' || !row.order_id || row.order_id.length > 128 ||
+        typeof row.recorded_at !== 'string' || !Number.isFinite(Date.parse(row.recorded_at)))
+      throw new Error('Invalid payment ledger record.');
+    if (seen.has(row.utr) && seen.get(row.utr) !== row.order_id)
+      throw new Error('Conflicting transaction records in backup.');
+    seen.set(row.utr, row.order_id);
+  }
+  await db.prepare('CREATE TABLE IF NOT EXISTS verified_payment_ledger (utr TEXT PRIMARY KEY, order_id TEXT NOT NULL, recorded_at TEXT NOT NULL)').run();
+  let inserted = 0;
+  for (let i = 0; i < rows.length; i += 50) {
+    const results = await db.batch(rows.slice(i, i + 50).map(row =>
+      db.prepare('INSERT OR IGNORE INTO verified_payment_ledger (utr, order_id, recorded_at) VALUES (?, ?, ?)')
+        .bind(row.utr, row.order_id, row.recorded_at)));
+    for (const result of results) inserted += Number((result as { meta?: { changes?: number } }).meta?.changes || 0);
+  }
+  return inserted;
 }
