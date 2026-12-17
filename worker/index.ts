@@ -220,23 +220,25 @@ async function persistVerifiedRelease(env: WorkerEnv, order: PrintOrder): Promis
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS verified_payment_ledger (
     utr TEXT PRIMARY KEY, order_id TEXT NOT NULL, recorded_at TEXT NOT NULL
   )`).run();
-  // Reserve permanently before release. A failed release leaves a conservative hold.
-  const reservation = await env.DB.prepare(`INSERT OR IGNORE INTO verified_payment_ledger
+  // Execute reservation and conditional release in one D1 transaction.
+  const reservation = env.DB.prepare(`INSERT OR IGNORE INTO verified_payment_ledger
     (utr, order_id, recorded_at)
     SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM orders WHERE id = ?
       AND payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
       AND print_status = 'AWAITING_PAYMENT')
     AND NOT EXISTS (SELECT 1 FROM orders AS other WHERE other.id <> ?
       AND upper(replace(replace(replace(coalesce(json_extract(other.order_json, '$.payment.verifiedBankUtr'), ''), ' ', ''), '-', ''), '/', '')) = ?)`)
-    .bind(utr, order.id, new Date().toISOString(), order.id, order.id, utr).run();
-  if (Number(reservation.meta?.changes || 0) !== 1) return false;
-  const result = await env.DB.prepare(`UPDATE orders SET payment_status = ?, print_status = ?, updated_at = ?, order_json = ?
+    .bind(utr, order.id, new Date().toISOString(), order.id, order.id, utr);
+
+  const release = env.DB.prepare(`UPDATE orders SET payment_status = ?, print_status = ?, updated_at = ?, order_json = ?
     WHERE id = ? AND payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
     AND print_status = 'AWAITING_PAYMENT'
+    AND EXISTS (SELECT 1 FROM verified_payment_ledger WHERE utr = ? AND order_id = ?)
     AND NOT EXISTS (SELECT 1 FROM orders AS other WHERE other.id <> ?
       AND upper(replace(replace(replace(coalesce(json_extract(other.order_json, '$.payment.verifiedBankUtr'), ''), ' ', ''), '-', ''), '/', '')) = ?)`)
-    .bind(order.paymentStatus, order.printStatus, order.updatedAt, JSON.stringify(order), order.id, order.id, utr).run();
-  return Number(result.meta?.changes || 0) === 1;
+    .bind(order.paymentStatus, order.printStatus, order.updatedAt, JSON.stringify(order), order.id, utr, order.id, order.id, utr);
+  const results = await env.DB.batch([reservation, release]);
+  return Number(results[1].meta?.changes || 0) === 1;
 }
 
 // Reserve the exact payable amount and insert the order in one SQLite statement.
