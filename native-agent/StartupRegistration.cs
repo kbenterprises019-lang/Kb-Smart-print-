@@ -32,7 +32,7 @@ namespace KB.SmartPrint {
         }
         // Keep this mutex alive for the entire application lifetime.
         public static Mutex AcquireInstanceLock(out bool acquired) {
-            var mutex = new Mutex(false, @"Local\KB.SmartPrint.Agent");
+            var mutex = new Mutex(false, @"Local\KB.SmartPrint.DevelopmentAgent");
             try { acquired = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { acquired = true; }
             return mutex;
