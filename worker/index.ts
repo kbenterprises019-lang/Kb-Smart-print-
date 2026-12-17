@@ -222,7 +222,7 @@ async function persistVerifiedRelease(env: WorkerEnv, order: PrintOrder): Promis
     AND NOT EXISTS (SELECT 1 FROM orders AS other WHERE other.id <> ?
       AND upper(replace(replace(replace(coalesce(json_extract(other.order_json, '$.payment.verifiedBankUtr'), ''), ' ', ''), '-', ''), '/', '')) = ?)`)
     .bind(order.paymentStatus, order.printStatus, order.updatedAt, JSON.stringify(order), order.id, order.id, utr).run();
-  return Number(result.meta.changes || 0) === 1;
+  return Number(result.meta?.changes || 0) === 1;
 }
 
 // Reserve the exact payable amount and insert the order in one SQLite statement.
@@ -246,7 +246,7 @@ async function reservePaisaOrder(env: WorkerEnv, order: PrintOrder): Promise<boo
         order.activeClaimToken, order.claimedAt, order.printAttempts, order.maxPrintAttempts,
         order.createdAt, order.updatedAt, order.completedAt, JSON.stringify(order), candidate,
         cutoff, cutoff).run();
-    if (Number(result.meta.changes || 0) === 1) return true;
+    if (Number(result.meta?.changes || 0) === 1) return true;
   }
   order.totalAmount = basePaisa / 100;
   order.payment.amount = order.totalAmount;
@@ -1210,6 +1210,47 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   // =========================================================================
   // VERIFIED UPI PAYMENT GATEWAY WEBHOOK (HMAC-SHA256 over raw body bytes)
   // =========================================================================
+  // Notification bridge: evidence only, never a bank settlement authorization.
+  if (method === 'POST' && pathname === '/api/webhooks/gpay-notification') {
+    const secret = (env.GPAY_NOTIFICATION_SECRET || '').trim();
+    const packageName = (env.GPAY_NOTIFICATION_PACKAGE || '').trim();
+    if (secret.length < 32 || !packageName) return withCors(jsonResponse({ error: 'Notification bridge not configured.' }, 503));
+    if (!safeCompareSecret(request.headers.get('x-webhook-secret') || '', secret)) {
+      return withCors(jsonResponse({ error: 'Unauthorized.' }, 401));
+    }
+    const raw = await request.text();
+    if (raw.length > 8192) return withCors(jsonResponse({ error: 'Payload too large.' }, 413));
+    let body: { title?: string; text?: string; packageName?: string };
+    try { body = JSON.parse(raw); } catch { return withCors(jsonResponse({ error: 'Invalid JSON.' }, 400)); }
+    if (!body || body.packageName !== packageName || typeof body.title !== 'string' || typeof body.text !== 'string') {
+      return withCors(jsonResponse({ error: 'Unexpected notification source or format.' }, 400));
+    }
+    const message = body.title + ' ' + body.text;
+    if (!/\b(received|credited)\b/i.test(message) || /\b(failed|pending|requested|refund|reversed|debited|sent|not received)\b/i.test(message)) {
+      return withCors(jsonResponse({ received: true, matched: false }));
+    }
+    const amounts = [...message.matchAll(/(?:₹|\bRs\.?\s*|\bINR\s*)([0-9]+(?:\.[0-9]{1,2})?)(?![0-9.,])/gi)];
+    const values = [...new Set(amounts.map(m => Math.round(Number(m[1]) * 100)))];
+    if (values.length !== 1 || !Number.isSafeInteger(values[0]) || values[0] <= 0) {
+      return withCors(jsonResponse({ received: true, matched: false }));
+    }
+    const cutoff = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    const candidates = await env.DB.prepare(`SELECT id FROM orders WHERE round(total_amount * 100) = ?
+      AND created_at >= ? AND payment_status IN ('AWAITING_PAYMENT','SUBMITTED_PENDING_VERIFICATION')
+      AND print_status = 'AWAITING_PAYMENT' LIMIT 2`).bind(values[0], cutoff).all<{ id: string }>();
+    if (candidates.results.length !== 1) return withCors(jsonResponse({ received: true, matched: false }));
+    const orderId = candidates.results[0].id;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(packageName + '\\n' + message.trim()));
+    const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    // Store only minimal evidence; no notification text or customer identifiers.
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS gpay_notification_evidence
+      (fingerprint TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount_paisa INTEGER NOT NULL, received_at TEXT NOT NULL)`).run();
+    const inserted = await env.DB.prepare(`INSERT OR IGNORE INTO gpay_notification_evidence
+      (fingerprint, order_id, amount_paisa, received_at) VALUES (?, ?, ?, ?)`)
+      .bind(fingerprint, orderId, values[0], new Date().toISOString()).run();
+    return withCors(jsonResponse({ received: true, matched: true, duplicate: !inserted.meta?.changes, verificationRequired: true }));
+  }
+
   if (method === 'POST' && pathname === '/api/payments/webhook') {
     const webhookSecret = (env.PAYMENT_WEBHOOK_SECRET || '').trim();
     if (!webhookSecret) {
