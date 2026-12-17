@@ -6,6 +6,12 @@ namespace KB.SmartPrint {
     internal static class Program {
         [STAThread]
         private static void Main(string[] args) {
+            if (args.Length > 0 && args[0] == "--convert-docx") {
+                if (args.Length != 3) { Environment.ExitCode = 2; return; }
+                try { WordConverter.ConvertToPdf(args[1], args[2]); }
+                catch { Environment.ExitCode = 1; }
+                return;
+            }
             bool acquired;
             using (Mutex mutex = StartupRegistration.AcquireInstanceLock(out acquired)) {
                 if (!acquired) return;
