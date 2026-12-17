@@ -72,6 +72,13 @@ namespace KB.SmartPrint {
         private static object[] Printers(BranchConfiguration c) {
             return new object[] { Printer("canon-ir-6575", c.CanonPrinter), Printer("epson-l3110", c.EpsonPrinter) };
         }
+        private static string FindPdfEngine() {
+            string bundled = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SumatraPDF.exe");
+            if (System.IO.File.Exists(bundled)) return bundled;
+            string existing = @"C:\KBPrintAgent\SumatraPDF.exe";
+            if (System.IO.File.Exists(existing)) return existing;
+            return bundled;
+        }
         private async Task ActivateBranchAsync() {
             if (busy) return;
             busy = true; activate.Enabled = false; timer.Stop();
@@ -86,8 +93,8 @@ namespace KB.SmartPrint {
                 c.Save();
                 if (cloud != null) cloud.Dispose();
                 cloud = candidate; candidate = null; config = c;
-                queue = new QueueController(cloud, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SumatraPDF.exe"), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
-                status.Text = "Connected. Development monitor only; automatic printing not enabled.";
+                queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
+                status.Text = System.IO.File.Exists(FindPdfEngine()) ? "Connected. PDF engine found. Development printing disabled." : "Connected. PDF engine missing. Development printing disabled.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
             finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (cloud != null) timer.Start(); }
         }
