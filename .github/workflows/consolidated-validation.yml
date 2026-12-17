@@ -21,3 +21,6 @@ jobs:
       - name: Build website
         if: always()
         run: npm run build
+
+      - name: Layout pricing regression tests
+        run: npx --no-install tsx --test tests/layout-pricing.test.ts
