@@ -391,44 +391,16 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   };
 
   const handleRestoreSnapshot = async (fileName: string) => {
+    if (!isOwner || !window.confirm('Recover missing verified UTR records only? Orders and printer settings will not be changed.')) return;
     try {
-      const res = await fetch(apiUrl('/api/admin/backups/restore'), {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ fileName }),
+      const res = await fetch(apiUrl('/api/admin/backups/recover-payment-ledger'), {
+        method: 'POST', headers: authHeaders, body: JSON.stringify({ fileName }),
       });
-      const data = await safeReadJson<any>(res);
-      if (!res.ok) throw new Error(data.error || 'Restore failed.');
-      await onRefresh();
-      onNotify(`Restored database from ${fileName} (automatic safety backup created first).`);
+      const data = await safeReadJson<{ ok?: boolean; inserted?: number; error?: string }>(res);
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Payment recovery failed.');
+      onNotify(`Recovered ${data.inserted ?? 0} missing payment records. Orders unchanged.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Restore failed.', true);
-    }
-  };
-
-  const handleRestoreUpload = async (file: File) => {
-    try {
-      const rawText = (await file.text()).trim();
-      if (!rawText) {
-        throw new Error('The selected backup file is empty. Please choose a valid JSON backup file.');
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        throw new Error('The selected file is not valid JSON. Please choose a KB Smart Print backup .json file.');
-      }
-      const res = await fetch(apiUrl('/api/admin/backups/restore'), {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ snapshotJson: parsed }),
-      });
-      const data = await safeReadJson<any>(res);
-      if (!res.ok) throw new Error(data.error || 'Restore failed.');
-      await onRefresh();
-      onNotify('Restored database from uploaded backup JSON.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Invalid JSON backup file.', true);
+      onNotify(err instanceof Error ? err.message : 'Payment recovery failed.', true);
     }
   };
 
@@ -1369,7 +1341,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <DatabaseBackup className="w-4 h-4 text-blue-600" />
-                Automatic Backups &amp; Restore
+                Automatic Backups &amp; Payment Recovery
               </h3>
               <p className="mt-0.5 text-xs text-slate-500">
                 The server automatically saves a timestamped backup before every pricing, branch,
@@ -1392,18 +1364,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 Download JSON
               </button>
-              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                Restore JSON File
-                <input
-                  type="file"
-                  accept=".json"
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files?.[0]) handleRestoreUpload(e.target.files[0]);
-                  }}
-                />
-              </label>
+              <span className="text-xs text-slate-500">Full restore temporarily disabled for print safety.</span>
             </div>
           </div>
 
@@ -1417,7 +1378,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                     <th className="py-2 pr-3 font-semibold">Snapshot File</th>
                     <th className="py-2 px-3 font-semibold">Trigger Reason</th>
                     <th className="py-2 px-3 font-semibold">Size</th>
-                    <th className="py-2 pl-3 text-right font-semibold">Restore</th>
+                    <th className="py-2 pl-3 text-right font-semibold">Recover UTRs</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1435,7 +1396,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                           className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          Restore
+                          Recover UTRs
                         </button>
                       </td>
                     </tr>
