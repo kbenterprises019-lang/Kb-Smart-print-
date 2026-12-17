@@ -34,28 +34,7 @@ jobs:
             Write-Warning 'PDF engine archive not supplied; development build only.'
             exit 0
           }
-          if ($env:PDF_ENGINE_SHA256 -notmatch '^[a-fA-F0-9]{64}
-        uses: actions/upload-artifact@v4
-        with:
-          name: KB-Smart-Print-DEVELOPMENT-NOT-FOR-PRODUCTION
-          path: native-agent/bin/Release/net48/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Package development monitor installer
-        shell: pwsh
-        run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not available on runner' }
-          & $iscc 'native-agent/installer/KB-Smart-Print.iss'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload development installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: KB-Smart-Print-DEVELOPMENT-Setup
-          path: native-agent/installer/output/KB-Smart-Print-DEVELOPMENT-Setup.exe
-          if-no-files-found: error
-          retention-days: 7
-) { throw 'Expected PDF engine SHA256 missing' }
+          if ($env:PDF_ENGINE_SHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Expected PDF engine SHA256 missing' }
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:PDF_ENGINE_SHA256) { throw 'PDF engine checksum mismatch' }
           $stage = Join-Path $env:RUNNER_TEMP 'kb-pdf-engine'
           Expand-Archive $archive $stage -Force
