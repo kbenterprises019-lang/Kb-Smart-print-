@@ -1466,6 +1466,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       if (order.paymentStatus !== 'VERIFIED' || order.printStatus !== 'PRINTING' ||
           !order.claimedAt || nowMs - Date.parse(order.claimedAt) <= LEASE_TIMEOUT_MS) continue;
       const oldToken = order.activeClaimToken;
+      const oldClaimedAt = order.claimedAt;
       order.printStatus = 'FAILED';
       order.lastPrinterError = 'Print outcome uncertain after agent interruption. Inspect printer before authorizing reprint.';
       order.updatedAt = new Date().toISOString();
@@ -1475,8 +1476,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         action: 'LEASE_EXPIRED_REVIEW', note: order.lastPrinterError });
       await env.DB.prepare(`UPDATE orders SET print_status = ?, active_claim_token = NULL,
         claimed_at = NULL, updated_at = ?, order_json = ?
-        WHERE id = ? AND print_status = 'PRINTING' AND active_claim_token = ?`)
-        .bind(order.printStatus, order.updatedAt, JSON.stringify(order), order.id, oldToken).run();
+        WHERE id = ? AND print_status = 'PRINTING' AND active_claim_token = ? AND claimed_at = ?`)
+        .bind(order.printStatus, order.updatedAt, JSON.stringify(order), order.id, oldToken, oldClaimedAt).run();
     }
 
     // FIFO oldest verified QUEUED order first — with D1 atomic compare-and-swap lock
@@ -1559,6 +1560,28 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         )
       );
     }
+  }
+
+  const renewMatch = pathname.match(/^\/api\/agent\/jobs\/([^/]+)\/renew$/);
+  if (method === 'POST' && renewMatch) {
+    const { branch, error } = await requirePrintAgent(request, env);
+    if (error || !branch) return withCors(error!);
+    const order = await findOrderById(env.DB, decodeURIComponent(renewMatch[1]));
+    const body = await readJsonBody<{ claimToken?: string }>(request);
+    if (!order || order.branchId !== branch.id || order.paymentStatus !== 'VERIFIED' ||
+        order.printStatus !== 'PRINTING' || !order.activeClaimToken || !order.claimedAt ||
+        !safeCompareSecret(String(body?.claimToken || ''), order.activeClaimToken) ||
+        Date.now() - Date.parse(order.claimedAt) >= LEASE_TIMEOUT_MS) {
+      return withCors(jsonResponse({ error: 'Print lease unavailable; reconciliation required.' }, 409));
+    }
+    const previous = order.claimedAt;
+    order.claimedAt = new Date().toISOString();
+    const result = await env.DB.prepare(`UPDATE orders SET claimed_at = ?, order_json = ?
+      WHERE id = ? AND branch_id = ? AND payment_status = 'VERIFIED' AND print_status = 'PRINTING'
+      AND active_claim_token = ? AND claimed_at = ?`)
+      .bind(order.claimedAt, JSON.stringify(order), order.id, branch.id, order.activeClaimToken, previous).run();
+    if (result.meta?.changes !== 1) return withCors(jsonResponse({ error: 'Print lease changed.' }, 409));
+    return withCors(jsonResponse({ ok: true, claimedAt: order.claimedAt }));
   }
 
   const agentStatusMatch = pathname.match(/^\/api\/agent\/jobs\/([^/]+)\/status$/);
