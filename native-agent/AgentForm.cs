@@ -19,7 +19,7 @@ namespace KB.SmartPrint {
         private bool busy, exiting;
         public AgentForm() {
             Text = "KB Smart Print - Branch Setup";
-            ClientSize = new Size(540, 520);
+            ClientSize = new Size(600, 560);
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16) };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -61,19 +61,26 @@ namespace KB.SmartPrint {
                         ". No print submitted.";
                 } catch { status.Text = "Local readiness check failed. No print submitted."; }
             };
+            var testMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            testMode.Items.AddRange(new object[] { "Canon A4 B&W simplex", "Canon A4 portrait duplex", "Canon A4 landscape duplex", "Epson A4 colour simplex" });
+            testMode.SelectedIndex = 0;
+            AddField(panel, "Local test mode", testMode);
             var testPdf = new Button { Text = "Print local test PDF", AutoSize = true };
             panel.Controls.Add(testPdf); panel.SetColumnSpan(testPdf, 2);
             testPdf.Click += async (s,e) => {
                 if (busy) return;
-                string selected = Convert.ToString(canon.SelectedItem);
-                if (String.IsNullOrEmpty(selected)) { status.Text = "Select Canon queue first."; return; }
+                int mode = testMode.SelectedIndex;
+                bool color = mode == 3, duplex = mode == 1 || mode == 2, landscape = mode == 2;
+                string selected = Convert.ToString(color ? epson.SelectedItem : canon.SelectedItem);
+                if (String.IsNullOrEmpty(selected)) { status.Text = "Select the required printer queue first."; return; }
+                string range = duplex ? "1-2" : "1";
                 using (var dialog = new OpenFileDialog { Filter = "PDF documents (*.pdf)|*.pdf", CheckFileExists = true, Multiselect = false }) {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    if (MessageBox.Show(this, "Print only page 1, one A4 black and white copy, single-sided, on " + selected + "?", "Confirm local test", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    if (MessageBox.Show(this, "Print pages " + range + ", one copy, " + testMode.Text + ", on " + selected + "?", "Confirm local test", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     string file = dialog.FileName;
                     busy = true; testPdf.Enabled = false; activate.Enabled = false;
                     try {
-                        await Task.Run(() => PrintEngine.SubmitPdf(FindPdfEngine(), file, selected, 1, "A4", false, false, false, false, "1"));
+                        await Task.Run(() => PrintEngine.SubmitPdf(FindPdfEngine(), file, selected, 1, "A4", color, landscape, duplex, landscape && duplex, range));
                         status.Text = "Test submitted. Check physical output. No cloud order changed.";
                     } catch (Exception ex) { status.Text = "Test not confirmed: " + ex.Message + " Do not retry until spooler checked."; }
                     finally { busy = false; testPdf.Enabled = true; activate.Enabled = true; }
