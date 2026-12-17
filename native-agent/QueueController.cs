@@ -51,11 +51,21 @@ namespace KB.SmartPrint {
                         throw new InvalidOperationException("Multi-up PDF preparation required before printing.");
                     var item = new Document {
                         Id = Field(doc, "id"), File = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".pdf"),
-                        Printer = printer, Paper = Field(settings, "paperSize"), Range = Field(settings, "pageRange"),
-                        Copies = Convert.ToInt32(settings["copies"]), Color = Field(settings, "colorMode") == "color",
+                        Printer = printer, Paper = Field(settings, "paperSize"), Range = Field(settings, "pageRange").Trim(),
+                        Copies = Convert.ToInt32(settings["copies"]), Color = Field(settings, "colorMode") != "bw",
                         Landscape = Field(doc, "resolvedOrientation") == "landscape", Duplex = Field(settings, "sides") == "double",
                         ShortEdge = Field(doc, "resolvedDuplexEdge") == "short-edge"
                     };
+                    if (String.Equals(item.Range, "all", StringComparison.OrdinalIgnoreCase)) item.Range = "";
+                    else item.Range = System.Text.RegularExpressions.Regex.Replace(item.Range, @"\s+", "");
+                    if (Field(settings, "colorMode") != "bw" && Field(settings, "colorMode") != "color")
+                        throw new InvalidOperationException("Unknown color mode.");
+                    if (Field(settings, "sides") != "single" && Field(settings, "sides") != "double")
+                        throw new InvalidOperationException("Unknown duplex mode.");
+                    if (Field(doc, "resolvedOrientation") != "portrait" && Field(doc, "resolvedOrientation") != "landscape")
+                        throw new InvalidOperationException("Unknown orientation.");
+                    if (item.Duplex && Field(doc, "resolvedDuplexEdge") != "short-edge" && Field(doc, "resolvedDuplexEdge") != "long-edge")
+                        throw new InvalidOperationException("Unknown duplex edge.");
                     docs.Add(item);
                 }
                 if (docs.Count == 0) throw new InvalidOperationException("Empty order.");
