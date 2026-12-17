@@ -83,6 +83,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (initialTab) setActiveTab(initialTab);
   }, [initialTab]);
 
+  const [paymentEvidence, setPaymentEvidence] = useState<Array<{order_id: string; amount_paisa: number; received_at: string; payment_status: string | null}>>([]);
+  const [evidenceStatus, setEvidenceStatus] = useState('');
+  const loadPaymentEvidence = async () => {
+    if (!token || adminUser?.role !== 'owner') return;
+    setEvidenceStatus('Loading...');
+    setPaymentEvidence([]);
+    try {
+      const res = await fetch(apiUrl('/api/admin/payment-notification-evidence'), {
+        headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+      });
+      const data = await safeReadJson<{ evidence?: typeof paymentEvidence; error?: string }>(res);
+      if (!res.ok || !Array.isArray(data.evidence)) throw new Error(data.error || 'Evidence unavailable');
+      setPaymentEvidence(data.evidence);
+      setEvidenceStatus(data.evidence.length ? '' : 'No matched notifications.');
+    } catch {
+      setEvidenceStatus('Payment evidence unavailable. Check backend version or connection.');
+    }
+  };
+  useEffect(() => { setPaymentEvidence([]); setEvidenceStatus(''); }, [token]);
+
   // Order filters & modal action inputs
   const [branchFilter, setBranchFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -554,6 +574,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         <section className="lg:col-span-9 space-y-6 min-w-0">
           {/* ORDERS & PRINT QUEUE TAB */}
+          {activeTab === 'orders' && adminUser?.role === 'owner' && (
+            <section className="rounded-xl border border-slate-200 bg-white p-4 mb-4">
+              <h3 className="font-semibold">GPay payment notification evidence</h3>
+              <p className="text-sm text-slate-600">Matched notifications only. Confirm bank settlement independently; these records never authorize printing.</p>
+              <button type="button" onClick={loadPaymentEvidence} className="my-2 rounded bg-blue-600 px-3 py-2 text-sm text-white">Refresh payment evidence</button>
+              <p role="status" className="text-sm">{evidenceStatus}</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead><tr><th>Order</th><th>Amount</th><th>Received</th><th>Order payment status</th></tr></thead>
+                  <tbody>{paymentEvidence.map((item, index) => (
+                    <tr key={index} className="border-t">
+                      <td className="py-2">{item.order_id}</td>
+                      <td>{formatINR(item.amount_paisa / 100)}</td>
+                      <td>{new Date(item.received_at).toLocaleString()}</td>
+                      <td>{item.payment_status || 'Unavailable'}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </section>
+          )}
           {activeTab === 'orders' && overview && (
             <div className="space-y-4">
               <div className="flex flex-wrap gap-3">
