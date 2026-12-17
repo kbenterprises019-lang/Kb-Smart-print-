@@ -19,7 +19,7 @@ namespace KB.SmartPrint {
         private bool busy, exiting;
         public AgentForm() {
             Text = "KB Smart Print - Branch Setup";
-            ClientSize = new Size(540, 460);
+            ClientSize = new Size(540, 520);
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16) };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -60,6 +60,24 @@ namespace KB.SmartPrint {
                         "; PDF engine: " + (System.IO.File.Exists(FindPdfEngine()) ? "found" : "missing") +
                         ". No print submitted.";
                 } catch { status.Text = "Local readiness check failed. No print submitted."; }
+            };
+            var testPdf = new Button { Text = "Print local test PDF", AutoSize = true };
+            panel.Controls.Add(testPdf); panel.SetColumnSpan(testPdf, 2);
+            testPdf.Click += async (s,e) => {
+                if (busy) return;
+                string selected = Convert.ToString(canon.SelectedItem);
+                if (String.IsNullOrEmpty(selected)) { status.Text = "Select Canon queue first."; return; }
+                using (var dialog = new OpenFileDialog { Filter = "PDF documents (*.pdf)|*.pdf", CheckFileExists = true, Multiselect = false }) {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    if (MessageBox.Show(this, "Print only page 1, one A4 black and white copy, single-sided, on " + selected + "?", "Confirm local test", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    string file = dialog.FileName;
+                    busy = true; testPdf.Enabled = false; activate.Enabled = false;
+                    try {
+                        await Task.Run(() => PrintEngine.SubmitPdf(FindPdfEngine(), file, selected, 1, "A4", false, false, false, false, "1"));
+                        status.Text = "Test submitted. Check physical output. No cloud order changed.";
+                    } catch (Exception ex) { status.Text = "Test not confirmed: " + ex.Message + " Do not retry until spooler checked."; }
+                    finally { busy = false; testPdf.Enabled = true; activate.Enabled = true; }
+                }
             };
             activate.Text = "Validate and save"; activate.AutoSize = true;
             panel.Controls.Add(activate); panel.SetColumnSpan(activate, 2);
