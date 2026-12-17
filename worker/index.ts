@@ -263,9 +263,11 @@ async function cleanupExpiredResources(env: WorkerEnv): Promise<{ deletedFiles: 
   // 1. Clean expired staged uploads (abandoned > 60 min)
   const expiredStaged = await listExpiredStagedUploads(db, nowMs - STAGED_UPLOAD_TTL_MS);
   for (const row of expiredStaged) {
-    if (row.drive_file_id && isDriveStorageConfigured(env)) {
+    if (row.drive_file_id) {
+      if (!isDriveStorageConfigured(env)) continue;
       const ok = await deleteFileFromDrive(env, row.drive_file_id);
-      if (ok) deletedFiles++;
+      if (!ok) continue;
+      deletedFiles++;
     }
     await deleteStagedUpload(db, row.id);
   }
@@ -276,16 +278,21 @@ async function cleanupExpiredResources(env: WorkerEnv): Promise<{ deletedFiles: 
     .bind(nowMs - SHARE_TTL_MS)
     .all<{ share_id: string; files_json: string }>();
   for (const bundle of expiredShares) {
+    let allDeleted = true;
     try {
       const files = JSON.parse(bundle.files_json) as Array<{ driveFileId?: string }>;
       for (const f of files) {
-        if (f.driveFileId && isDriveStorageConfigured(env)) {
-          await deleteFileFromDrive(env, f.driveFileId);
+        if (!f.driveFileId) continue;
+        if (!isDriveStorageConfigured(env) || !(await deleteFileFromDrive(env, f.driveFileId))) {
+          allDeleted = false;
+        } else {
+          deletedFiles++;
         }
       }
     } catch {
-      // ignore malformed share row
+      allDeleted = false;
     }
+    if (!allDeleted) continue;
     await db.prepare('DELETE FROM share_bundles WHERE share_id = ?').bind(bundle.share_id).run();
   }
 
@@ -301,16 +308,17 @@ async function cleanupExpiredResources(env: WorkerEnv): Promise<{ deletedFiles: 
       order.completedAt &&
       nowMs - Date.parse(order.completedAt) > completedMs;
     const isUnpaidExpired =
-      order.paymentStatus !== 'VERIFIED' && nowMs - Date.parse(order.createdAt) > unpaidMs;
+      order.paymentStatus === 'AWAITING_PAYMENT' &&
+      order.printStatus === 'AWAITING_PAYMENT' &&
+      nowMs - Date.parse(order.createdAt) > unpaidMs;
 
     if (!isCompletedExpired && !isUnpaidExpired) continue;
 
     let modified = false;
     for (const doc of order.documents) {
       if (doc.storedFileName && !doc.fileDeletedAt) {
-        if (isDriveStorageConfigured(env)) {
-          await deleteFileFromDrive(env, doc.storedFileName);
-        }
+        if (!isDriveStorageConfigured(env)) continue;
+        if (!(await deleteFileFromDrive(env, doc.storedFileName))) continue;
         doc.storedFileName = null;
         doc.fileDeletedAt = new Date().toISOString();
         deletedFiles++;
