@@ -27,12 +27,12 @@ namespace KB.SmartPrint {
             client.DefaultRequestHeaders.Add("X-Branch-Id", branch);
         }
         private async Task<Dictionary<string, object>> Post(string route, object body) {
-            using (var content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json"))
+            using (var content = new StringContent(new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 }.Serialize(body), Encoding.UTF8, "application/json"))
             using (var response = await client.PostAsync(route, content).ConfigureAwait(false)) {
                 if (response.StatusCode == HttpStatusCode.NoContent) return null;
                 response.EnsureSuccessStatusCode();
                 var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                return String.IsNullOrWhiteSpace(text) ? null : json.Deserialize<Dictionary<string, object>>(text);
+                return String.IsNullOrWhiteSpace(text) ? null : new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 }.Deserialize<Dictionary<string, object>>(text);
             }
         }
         public Task<Dictionary<string, object>> Heartbeat(object[] printers) {
@@ -57,6 +57,13 @@ namespace KB.SmartPrint {
                     }
                 }
             }
+        }
+        public async Task Renew(string orderId, string claimToken) {
+            var result = await Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/renew",
+                new { claimToken = claimToken }).ConfigureAwait(false);
+            object ok;
+            if (result == null || !result.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
+                throw new IOException("Print lease renewal not confirmed.");
         }
         public Task<Dictionary<string, object>> Report(string orderId, string claimToken, bool completed, string message) {
             return Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/status",
