@@ -131,6 +131,35 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   // Created order payment panel
   const [createdOrder, setCreatedOrder] = useState<PrintOrder | null>(null);
   const [createdUpiUri, setCreatedUpiUri] = useState<string>('');
+  const [paymentQuote, setPaymentQuote] = useState<{ baseAmount?: number; paisaAdjustment?: number; paymentExpiresAt?: string }>({});
+  const [paymentClock, setPaymentClock] = useState(Date.now());
+  const paymentExpired = !!paymentQuote.paymentExpiresAt && paymentClock >= Date.parse(paymentQuote.paymentExpiresAt);
+  const paymentVerified = createdOrder?.paymentStatus === 'VERIFIED';
+  const canPay = !paymentExpired && !paymentVerified && createdOrder?.paymentStatus === 'AWAITING_PAYMENT';
+  useEffect(() => {
+    if (!createdOrder) return;
+    const id = window.setInterval(() => setPaymentClock(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [createdOrder?.id]);
+  useEffect(() => {
+    const id = createdOrder?.id;
+    if (!id || paymentVerified) return;
+    let cancelled = false;
+    let timer: number;
+    async function poll() {
+      try {
+        const res = await fetch(apiUrl(`/api/orders/track?orderId=${encodeURIComponent(id!)}`), { cache: 'no-store' });
+        if (res.ok) {
+          const data = await safeReadJson<{ orders?: PrintOrder[] }>(res);
+          const latest = data.orders?.find(o => o.id === id);
+          if (!cancelled && latest) setCreatedOrder(current => current?.id === id ? latest : current);
+        }
+      } catch { /* retry on next poll */ }
+      if (!cancelled) timer = window.setTimeout(poll, 3000);
+    }
+    timer = window.setTimeout(poll, 3000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [createdOrder?.id, paymentVerified]);
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
   const [utrInput, setUtrInput] = useState('');
   const [utrMessage, setUtrMessage] = useState<string | null>(null);
@@ -534,11 +563,13 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         method: 'POST',
         body: formData,
       });
-      const data = await safeReadJson<{ order?: PrintOrder; upiUri?: string; error?: string }>(res);
+      const data = await safeReadJson<{ order?: PrintOrder; upiUri?: string; error?: string; baseAmount?: number; paisaAdjustment?: number; paymentExpiresAt?: string }>(res);
       if (!res.ok || !data.order) {
         throw new Error(data.error || 'Could not create print order.');
       }
 
+      setPaymentQuote({ baseAmount: data.baseAmount, paisaAdjustment: data.paisaAdjustment, paymentExpiresAt: data.paymentExpiresAt });
+      setPaymentClock(Date.now());
       setCreatedOrder(data.order);
       setCreatedUpiUri(data.upiUri || '');
       setUtrInput('');
@@ -754,7 +785,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             <div className="space-y-4 max-w-xl">
               <div className="flex items-center gap-2 text-emerald-700 text-sm font-semibold">
                 <CheckCircle2 className="w-5 h-5" />
-                <span>Order Created — Awaiting Verified UPI Payment</span>
+                <span>{paymentVerified ? 'Payment verified — check print status below' : createdOrder.paymentStatus === 'SUBMITTED_PENDING_VERIFICATION' ? 'Payment reference awaiting verification' : paymentExpired ? 'Payment window expired — contact the counter if already paid' : 'Order Created — Awaiting Verified UPI Payment'}</span>
               </div>
 
               <div>
@@ -783,6 +814,8 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                 </div>
               </div>
 
+              {typeof paymentQuote.paisaAdjustment === 'number' && <p className="text-xs text-slate-600">Print cost {formatINR(paymentQuote.baseAmount ?? createdOrder.totalAmount)} + payment matching adjustment {formatINR(paymentQuote.paisaAdjustment)}. Pay the exact total shown.</p>}
+              {paymentQuote.paymentExpiresAt && canPay && <p className="text-xs font-semibold text-blue-700">Payment window: {Math.max(0, Math.ceil((Date.parse(paymentQuote.paymentExpiresAt) - paymentClock) / 1000))} seconds remaining</p>}
               <div className="space-y-2 text-sm text-slate-700">
                 <p>
                   Pay <strong className="font-mono tabular-nums">{formatINR(createdOrder.totalAmount)}</strong>{' '}
@@ -869,7 +902,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             {/* Scannable UPI QR */}
             <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-6 lg:w-72 shrink-0">
               <p className="text-xs font-semibold text-slate-700">Scan &amp; Pay with Any UPI App</p>
-              {upiQrDataUrl ? (
+              {!canPay ? <p className="mt-3 text-sm text-slate-600">{paymentVerified ? 'Payment verified' : 'Payment link unavailable — track your order'}</p> : upiQrDataUrl ? (
                 <img
                   src={upiQrDataUrl}
                   alt="UPI Payment QR Code"
@@ -883,12 +916,12 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
               <p className="mt-3 text-center text-xs text-slate-500">
                 Order Ref: <span className="font-mono text-slate-800">{createdOrder.id}</span>
               </p>
-              <a
+              {canPay && createdUpiUri.startsWith('upi://pay?') && <a
                 href={createdUpiUri}
                 className="mt-3 w-full text-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 sm:hidden"
               >
-                Open UPI App on Mobile
-              </a>
+                Pay {formatINR(createdOrder.totalAmount)} via UPI App
+              </a>}
             </div>
           </div>
         </section>
@@ -1633,7 +1666,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                       ? `Uploading (${uploadProgress.percent}%)…`
                       : 'Uploading & Generating UPI QR…'
                     : docs.length > 0
-                      ? `Create Order & Pay ${formatINR(totals.totalAmount)}`
+                      ? `Create Order — View Exact Payable Amount`
                       : 'Upload Files to Continue'}
                 </button>
 
