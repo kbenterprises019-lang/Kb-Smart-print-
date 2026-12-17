@@ -1407,30 +1407,22 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     const nowMs = Date.now();
     const branchOrders = await listOrdersForBranch(env.DB, branch.id);
 
-    // Recover stale crashed print leases (> 5 min)
+    // Never automatically requeue a stale physical print claim: output may already exist.
     for (const order of branchOrders) {
-      if (
-        order.paymentStatus === 'VERIFIED' &&
-        order.printStatus === 'PRINTING' &&
-        order.claimedAt &&
-        nowMs - Date.parse(order.claimedAt) > LEASE_TIMEOUT_MS
-      ) {
-        if (order.printAttempts < order.maxPrintAttempts) {
-          order.printStatus = 'QUEUED';
-          order.activeClaimToken = null;
-          order.claimedAt = null;
-          order.auditLog.push({
-            timestamp: new Date().toISOString(),
-            actor: 'Queue Recovery',
-            action: 'LEASE_EXPIRED_REQUEUE',
-            note: 'Previous print claim timed out; re-queued safely.',
-          });
-        } else {
-          order.printStatus = 'FAILED';
-          order.lastPrinterError = 'Exceeded maximum automatic print retry attempts.';
-        }
-        await saveOrder(env.DB, order);
-      }
+      if (order.paymentStatus !== 'VERIFIED' || order.printStatus !== 'PRINTING' ||
+          !order.claimedAt || nowMs - Date.parse(order.claimedAt) <= LEASE_TIMEOUT_MS) continue;
+      const oldToken = order.activeClaimToken;
+      order.printStatus = 'FAILED';
+      order.lastPrinterError = 'Print outcome uncertain after agent interruption. Inspect printer before authorizing reprint.';
+      order.updatedAt = new Date().toISOString();
+      order.activeClaimToken = null;
+      order.claimedAt = null;
+      order.auditLog.push({ timestamp: order.updatedAt, actor: 'Queue Recovery',
+        action: 'LEASE_EXPIRED_REVIEW', note: order.lastPrinterError });
+      await env.DB.prepare(`UPDATE orders SET print_status = ?, active_claim_token = NULL,
+        claimed_at = NULL, updated_at = ?, order_json = ?
+        WHERE id = ? AND print_status = 'PRINTING' AND active_claim_token = ?`)
+        .bind(order.printStatus, order.updatedAt, JSON.stringify(order), order.id, oldToken).run();
     }
 
     // FIFO oldest verified QUEUED order first — with D1 atomic compare-and-swap lock
