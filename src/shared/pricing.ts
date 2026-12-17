@@ -139,7 +139,7 @@ export function calculateDocumentQuote(
 ): DocumentQuoteResult {
   const parsed = parsePageRange(settings.pageRange, totalPages);
   const selectedPagesCount = parsed.valid ? parsed.pages.length : Math.max(1, totalPages);
-  const nUp: PagesPerSheet = [1, 2, 4, 6, 9].includes(settings.pagesPerSheet)
+  const nUp: PagesPerSheet = [1, 2, 4, 6, 9, 16].includes(settings.pagesPerSheet)
     ? settings.pagesPerSheet
     : 1;
   const copies = Math.max(1, Math.min(500, Math.floor(settings.copies || 1)));
