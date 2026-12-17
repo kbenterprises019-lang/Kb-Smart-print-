@@ -217,6 +217,19 @@ async function persistVerifiedRelease(env: WorkerEnv, order: PrintOrder): Promis
   const utr = String(order.payment.verifiedBankUtr || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   if (utr.length < 8 || utr.length > 36) return false;
   order.payment.verifiedBankUtr = utr;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS verified_payment_ledger (
+    utr TEXT PRIMARY KEY, order_id TEXT NOT NULL, recorded_at TEXT NOT NULL
+  )`).run();
+  // Reserve permanently before release. A failed release leaves a conservative hold.
+  const reservation = await env.DB.prepare(`INSERT OR IGNORE INTO verified_payment_ledger
+    (utr, order_id, recorded_at)
+    SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM orders WHERE id = ?
+      AND payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
+      AND print_status = 'AWAITING_PAYMENT')
+    AND NOT EXISTS (SELECT 1 FROM orders AS other WHERE other.id <> ?
+      AND upper(replace(replace(replace(coalesce(json_extract(other.order_json, '$.payment.verifiedBankUtr'), ''), ' ', ''), '-', ''), '/', '')) = ?)`)
+    .bind(utr, order.id, new Date().toISOString(), order.id, order.id, utr).run();
+  if (Number(reservation.meta?.changes || 0) !== 1) return false;
   const result = await env.DB.prepare(`UPDATE orders SET payment_status = ?, print_status = ?, updated_at = ?, order_json = ?
     WHERE id = ? AND payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
     AND print_status = 'AWAITING_PAYMENT'
