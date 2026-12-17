@@ -13,6 +13,9 @@ namespace KB.SmartPrint {
         private readonly NotifyIcon tray = new NotifyIcon();
         private CloudClient cloud;
         private BranchConfiguration config;
+        private QueueController queue;
+        // Development builds cannot claim live orders until release validation.
+        private static readonly bool ProductionPrintingEnabled = false;
         private bool busy, exiting;
         public AgentForm() {
             Text = "KB Smart Print - Branch Setup";
@@ -83,6 +86,7 @@ namespace KB.SmartPrint {
                 c.Save();
                 if (cloud != null) cloud.Dispose();
                 cloud = candidate; candidate = null; config = c;
+                queue = new QueueController(cloud, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SumatraPDF.exe"), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
                 status.Text = "Connected. Development monitor only; automatic printing not enabled.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
             finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (cloud != null) timer.Start(); }
@@ -90,7 +94,13 @@ namespace KB.SmartPrint {
         private async Task Heartbeat() {
             if (busy || cloud == null) return;
             busy = true;
-            try { await cloud.Heartbeat(Printers(config)); status.Text = "Connected. Development monitor only."; }
+            try {
+                await cloud.Heartbeat(Printers(config));
+                if (ProductionPrintingEnabled && queue != null) {
+                    await Task.Run(() => queue.ProcessOnce());
+                    status.Text = "Connected. Automatic queue active.";
+                } else status.Text = "Connected. Development monitor only.";
+            }
             catch { status.Text = "Cloud unavailable. Retrying automatically."; }
             finally { busy = false; }
         }
