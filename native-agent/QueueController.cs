@@ -9,10 +9,15 @@ namespace KB.SmartPrint {
     public sealed class QueueController {
         private readonly CloudClient cloud;
         private readonly string engine, canon, epson, workRoot;
+        private readonly SubmissionJournal journal;
+        private readonly string branchId;
         private readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
-        public QueueController(CloudClient cloud, string engine, string canon, string epson, string workRoot) {
+        public QueueController(CloudClient cloud, string engine, string canon, string epson, string workRoot, string branchId) {
             this.cloud = cloud; this.engine = engine; this.canon = canon; this.epson = epson;
             this.workRoot = Path.GetFullPath(workRoot);
+            if (String.IsNullOrWhiteSpace(branchId)) throw new ArgumentException("Branch required.");
+            this.branchId = branchId;
+            journal = new SubmissionJournal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "submission-journal"));
         }
         private static string Field(IDictionary<string, object> data, string key) {
             object value; return data.TryGetValue(key, out value) ? Convert.ToString(value) : "";
@@ -74,6 +79,11 @@ namespace KB.SmartPrint {
                     docs.Add(item);
                 }
                 if (docs.Count == 0) throw new InvalidOperationException("Empty order.");
+                if (Field(order, "branchId") != branchId) throw new InvalidOperationException("Wrong branch claim.");
+                foreach (var doc in docs) if (journal.HasSubmission(branchId, orderId, doc.Id)) {
+                    submitted = true;
+                    throw new InvalidOperationException("Prior submission requires reconciliation.");
+                }
                 foreach (var doc in docs) {
                     await cloud.Download(orderId, doc.Id, token, doc.SourceFile ?? doc.File).ConfigureAwait(false);
                     if (doc.SourceFile != null)
@@ -81,6 +91,7 @@ namespace KB.SmartPrint {
                 }
                 foreach (var doc in docs) {
                     submitted = true;
+                    journal.Reserve(branchId, orderId, doc.Id);
                     PrintEngine.SubmitPdf(engine, doc.File, doc.Printer, doc.Copies, doc.Paper,
                         doc.Color, doc.Landscape, doc.Duplex, doc.ShortEdge, doc.Range);
                 }
