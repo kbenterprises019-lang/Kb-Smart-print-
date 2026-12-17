@@ -232,21 +232,28 @@ async function reservePaisaOrder(env: WorkerEnv, order: PrintOrder): Promise<boo
   const basePaisa = Math.round(order.totalAmount * 100);
   if (!Number.isSafeInteger(basePaisa) || basePaisa <= 0) return false;
   const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-  for (let offset = 1; offset <= 99; offset++) {
+  const occupied = await env.DB.prepare(`SELECT DISTINCT round(total_amount * 100) AS paisa
+    FROM orders WHERE round(total_amount * 100) BETWEEN ? AND ?
+    AND (created_at >= ? OR payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'))`)
+    .bind(basePaisa + 1, basePaisa + 99, cutoff).all<{ paisa: number }>();
+  const used = new Set((occupied.results || []).map(row => Number(row.paisa)));
+  let attempts = 0;
+  for (let offset = 1; offset <= 99 && attempts < 3; offset++) {
     const candidate = basePaisa + offset;
+    if (used.has(candidate)) continue;
+    attempts++;
     order.totalAmount = candidate / 100;
     order.payment.amount = order.totalAmount;
     const result = await env.DB.prepare(`INSERT INTO orders
       (id, branch_id, branch_name, customer_name, customer_phone, customer_email, payment_status, print_status, total_amount, active_claim_token, claimed_at, print_attempts, max_print_attempts, created_at, updated_at, completed_at, order_json)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM orders WHERE round(total_amount * 100) = ?
-        AND (created_at >= ? OR payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
-          AND created_at >= ?))`)
+        AND (created_at >= ? OR payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')))`)
       .bind(order.id, order.branchId, order.branchName, order.customerName, order.customerPhone,
         order.customerEmail, order.paymentStatus, order.printStatus, order.totalAmount,
         order.activeClaimToken, order.claimedAt, order.printAttempts, order.maxPrintAttempts,
         order.createdAt, order.updatedAt, order.completedAt, JSON.stringify(order), candidate,
-        cutoff, cutoff).run();
+        cutoff).run();
     if (Number(result.meta?.changes || 0) === 1) return true;
   }
   order.totalAmount = basePaisa / 100;
