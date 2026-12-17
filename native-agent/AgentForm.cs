@@ -33,7 +33,7 @@ namespace KB.SmartPrint {
             panel.Controls.Add(activate); panel.SetColumnSpan(activate, 2);
             status.AutoSize = true; status.MaximumSize = new Size(450, 0);
             panel.Controls.Add(status); panel.SetColumnSpan(status, 2);
-            activate.Click += async (s,e) => await Activate();
+            activate.Click += async (s,e) => await ActivateBranchAsync();
             tray.Icon = SystemIcons.Application; tray.Text = "KB Smart Print";
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open setup", null, (s,e) => { Show(); WindowState = FormWindowState.Normal; ActivateWindow(); });
@@ -51,7 +51,7 @@ namespace KB.SmartPrint {
                     config = BranchConfiguration.Load();
                     branch.Text = config.BranchId; key.Text = config.AgentKey;
                     canon.SelectedItem = config.CanonPrinter; epson.SelectedItem = config.EpsonPrinter;
-                    await Activate();
+                    await ActivateBranchAsync();
                 } catch { status.Text = "Enter branch configuration."; }
             };
         }
@@ -69,7 +69,7 @@ namespace KB.SmartPrint {
         private static object[] Printers(BranchConfiguration c) {
             return new object[] { Printer("canon-ir-6575", c.CanonPrinter), Printer("epson-l3110", c.EpsonPrinter) };
         }
-        private async Task Activate() {
+        private async Task ActivateBranchAsync() {
             if (busy) return;
             busy = true; activate.Enabled = false; timer.Stop();
             CloudClient candidate = null;
