@@ -1,0 +1,28 @@
+name: Native Windows agent build
+on:
+  push:
+    branches: [kb-consolidated-release]
+    paths:
+      - 'native-agent/**'
+      - '.github/workflows/native-agent-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compile native development agent
+        run: dotnet build native-agent/KB-Smart-Print.csproj --configuration Release
+      - name: Upload development build
+        uses: actions/upload-artifact@v4
+        with:
+          name: KB-Smart-Print-DEVELOPMENT-NOT-FOR-PRODUCTION
+          path: native-agent/bin/Release/net48/
+          if-no-files-found: error
+          retention-days: 7
