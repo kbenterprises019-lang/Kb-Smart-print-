@@ -47,6 +47,7 @@ import {
   listOrdersForBranch,
   listPromotions,
   listStaff,
+  recoverPaymentLedger,
   restoreBackupByFileName,
   restoreFromDatabaseState,
   saveOrder,
@@ -2493,6 +2494,22 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         },
       })
     );
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/backups/recover-payment-ledger') {
+    const { error } = await requireAdmin(request, env, ['owner']);
+    if (error) return withCors(error);
+    const body = await readJsonBody<{ fileName?: string }>(request);
+    if (!body?.fileName) return withCors(jsonResponse({ error: 'Select an existing server backup.' }, 400));
+    const row = await env.DB.prepare('SELECT snapshot_json FROM backups WHERE file_name = ? LIMIT 1')
+      .bind(body.fileName).first<{ snapshot_json: string }>();
+    if (!row) return withCors(jsonResponse({ error: 'Backup not found.' }, 404));
+    try {
+      const inserted = await recoverPaymentLedger(env.DB, JSON.parse(row.snapshot_json));
+      return withCors(jsonResponse({ ok: true, inserted, ordersModified: false }));
+    } catch (err) {
+      return withCors(jsonResponse({ error: (err as Error).message }, 400));
+    }
   }
 
   if (method === 'POST' && pathname === '/api/admin/backups/restore') {
