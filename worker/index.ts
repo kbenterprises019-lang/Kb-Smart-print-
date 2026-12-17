@@ -1287,6 +1287,18 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return withCors(jsonResponse({ received: true, matched: true, duplicate: !inserted.meta?.changes, verificationRequired: true }));
   }
 
+  // Owner-only evidence review; notifications are never settlement proof.
+  if (method === 'GET' && pathname === '/api/admin/payment-notification-evidence') {
+    const { error } = await requireAdmin(request, env, ['owner']);
+    if (error) return withCors(error);
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS gpay_notification_evidence
+      (fingerprint TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount_paisa INTEGER NOT NULL, received_at TEXT NOT NULL)`).run();
+    const evidence = await env.DB.prepare(`SELECT e.order_id, e.amount_paisa, e.received_at,
+      o.payment_status, o.print_status FROM gpay_notification_evidence e
+      LEFT JOIN orders o ON o.id = e.order_id ORDER BY e.received_at DESC LIMIT 100`).all();
+    return withCors(jsonResponse({ evidence: evidence.results || [], verificationRequired: true }));
+  }
+
   if (method === 'POST' && pathname === '/api/payments/webhook') {
     const webhookSecret = (env.PAYMENT_WEBHOOK_SECRET || '').trim();
     if (!webhookSecret) {
