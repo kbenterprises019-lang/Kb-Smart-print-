@@ -1320,6 +1320,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       status?: string;
       amount?: number;
       bankUtr?: string;
+      paidAt?: string;
     };
     try {
       payload = JSON.parse(new TextDecoder().decode(rawBytes));
@@ -1327,7 +1328,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       return withCors(jsonResponse({ error: 'Invalid JSON webhook payload.' }, 400));
     }
 
-    const { orderId, status, amount, bankUtr } = payload;
+    const { orderId, status, amount, bankUtr, paidAt } = payload || {};
     if (!orderId || status !== 'CAPTURED' || !bankUtr) {
       return withCors(
         jsonResponse(
@@ -1347,6 +1348,12 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     if (order.paymentStatus !== 'VERIFIED') {
+      const paidMs = typeof paidAt === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(paidAt) ? Date.parse(paidAt) : NaN;
+      const createdMs = Date.parse(order.createdAt);
+      if (!Number.isFinite(paidMs) || !Number.isFinite(createdMs) ||
+          paidMs < createdMs || paidMs > createdMs + 15 * 60 * 1000 || paidMs > Date.now()) {
+        return withCors(jsonResponse({ error: 'Payment timestamp missing or outside order payment window. Reconciliation required.' }, 409));
+      }
       const branch = await findBranchByIdOrCode(env.DB, order.branchId);
       releaseOrderAfterVerifiedPayment(
         order,
