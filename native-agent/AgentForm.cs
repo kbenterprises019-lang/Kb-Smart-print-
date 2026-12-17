@@ -93,7 +93,7 @@ namespace KB.SmartPrint {
                 c.Save();
                 if (cloud != null) cloud.Dispose();
                 cloud = candidate; candidate = null; config = c;
-                queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
+                queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print Development", "work"), c.BranchId);
                 status.Text = System.IO.File.Exists(FindPdfEngine()) ? "Connected. PDF engine found. Development printing disabled." : "Connected. PDF engine missing. Development printing disabled.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
             finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (cloud != null) timer.Start(); }
