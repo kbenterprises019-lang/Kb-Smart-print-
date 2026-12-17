@@ -238,7 +238,8 @@ async function persistVerifiedRelease(env: WorkerEnv, order: PrintOrder): Promis
       AND upper(replace(replace(replace(coalesce(json_extract(other.order_json, '$.payment.verifiedBankUtr'), ''), ' ', ''), '-', ''), '/', '')) = ?)`)
     .bind(order.paymentStatus, order.printStatus, order.updatedAt, JSON.stringify(order), order.id, utr, order.id, order.id, utr);
   const results = await env.DB.batch([reservation, release]);
-  return Number(results[1].meta?.changes || 0) === 1;
+  const releaseResult = results[1] as { meta?: { changes?: number } } | undefined;
+  return Number(releaseResult?.meta?.changes || 0) === 1;
 }
 
 // Reserve the exact payable amount and insert the order in one SQLite statement.
