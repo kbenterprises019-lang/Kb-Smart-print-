@@ -88,6 +88,12 @@ namespace KB.SmartPrint {
                     CanonPrinter = Convert.ToString(canon.SelectedItem), EpsonPrinter = Convert.ToString(epson.SelectedItem),
                     ServerUrl = "https://kb-smart-print-api.kbenterprises019.workers.dev" };
                 c.Validate();
+                if (!ProductionPrintingEnabled) {
+                    c.Save();
+                    config = c;
+                    status.Text = "Local development configuration saved. Live cloud connection disabled.";
+                    return;
+                }
                 candidate = new CloudClient(c.ServerUrl, c.BranchId, c.AgentKey);
                 await candidate.Heartbeat(Printers(c));
                 c.Save();
