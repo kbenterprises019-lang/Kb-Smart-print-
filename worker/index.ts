@@ -1585,6 +1585,11 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       );
     }
 
+    if (order.printStatus !== 'PRINTING' || order.paymentStatus !== 'VERIFIED' ||
+        (body.status !== 'COMPLETED' && body.status !== 'FAILED')) {
+      return withCors(jsonResponse({ error: 'Invalid print status transition.' }, 409));
+    }
+    const previousToken = order.activeClaimToken;
     const now = new Date().toISOString();
     order.activeClaimToken = null;
     order.claimedAt = null;
@@ -1598,7 +1603,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         const printer = branch.printers.find((p) => p.modelId === doc.routedPrinterId);
         if (printer) printer.jobsCompleted += 1;
       }
-      await upsertBranch(env.DB, branch);
+
       order.auditLog.push({
         timestamp: now,
         actor: 'Windows Print Agent',
@@ -1619,7 +1624,15 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       });
     }
 
-    await saveOrder(env.DB, order);
+    const result = await env.DB.prepare(`UPDATE orders SET print_status = ?, active_claim_token = NULL,
+      claimed_at = NULL, updated_at = ?, order_json = ?
+      WHERE id = ? AND branch_id = ? AND payment_status = 'VERIFIED'
+      AND print_status = 'PRINTING' AND active_claim_token = ?`)
+      .bind(order.printStatus, now, JSON.stringify(order), order.id, branch.id, previousToken).run();
+    if (result.meta?.changes !== 1) {
+      return withCors(jsonResponse({ error: 'Print claim changed; reconciliation required.' }, 409));
+    }
+    if (body.status === 'COMPLETED') await upsertBranch(env.DB, branch);
     return withCors(jsonResponse({ ok: true, printStatus: order.printStatus }));
   }
 
