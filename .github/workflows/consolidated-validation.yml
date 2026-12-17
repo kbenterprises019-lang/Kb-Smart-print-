@@ -1,0 +1,26 @@
+name: Consolidated validation
+on:
+  push:
+    branches: [kb-consolidated-release]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Type check
+        run: npm run lint
+      - name: Build website
+        if: always()
+        run: npm run build
+      - name: Bundle Worker without deployment
+        if: always()
+        run: npx --no-install esbuild worker/index.ts --bundle --format=esm --platform=browser --outfile=/tmp/kb-worker.js
