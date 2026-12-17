@@ -1,0 +1,84 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace KB.SmartPrint {
+    public sealed class QueueController {
+        private readonly CloudClient cloud;
+        private readonly string engine, canon, epson, workRoot;
+        private readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
+        public QueueController(CloudClient cloud, string engine, string canon, string epson, string workRoot) {
+            this.cloud = cloud; this.engine = engine; this.canon = canon; this.epson = epson;
+            this.workRoot = Path.GetFullPath(workRoot);
+        }
+        private static string Field(IDictionary<string, object> data, string key) {
+            object value; return data.TryGetValue(key, out value) ? Convert.ToString(value) : "";
+        }
+        private sealed class Document {
+            public string Id, File, Printer, Paper, Range;
+            public int Copies;
+            public bool Color, Landscape, Duplex, ShortEdge;
+        }
+        public async Task ProcessOnce() {
+            if (!await gate.WaitAsync(0).ConfigureAwait(false)) return;
+            string folder = null, orderId = null, token = null;
+            bool submitted = false, reporting = false;
+            try {
+                if (!File.Exists(engine)) throw new IOException("PDF engine missing.");
+                var claim = await cloud.Claim().ConfigureAwait(false);
+                object raw;
+                if (claim == null || !claim.TryGetValue("order", out raw) || raw == null) return;
+                var order = (IDictionary<string, object>)raw;
+                orderId = Field(order, "id"); token = Field(claim, "claimToken");
+                if (String.IsNullOrEmpty(orderId) || String.IsNullOrEmpty(token) ||
+                    Field(order, "paymentStatus") != "VERIFIED" || Field(order, "printStatus") != "PRINTING")
+                    throw new InvalidOperationException("Invalid authorized claim.");
+                folder = Path.Combine(workRoot, Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(folder);
+                var docs = new List<Document>();
+                var installed = new HashSet<string>(PrintEngine.InstalledPrinters(), StringComparer.OrdinalIgnoreCase);
+                foreach (IDictionary<string, object> doc in (IEnumerable)order["documents"]) {
+                    var settings = (IDictionary<string, object>)doc["settings"];
+                    var route = Field(doc, "routedPrinterId");
+                    var printer = route == "canon-ir-6575" ? canon : route == "epson-l3110" ? epson : "";
+                    if (!installed.Contains(printer)) throw new InvalidOperationException("Assigned printer unavailable.");
+                    if (!String.Equals(Path.GetExtension(Field(doc, "originalName")), ".pdf", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Document conversion required before printing.");
+                    if (Field(settings, "pagesPerSheet") != "1")
+                        throw new InvalidOperationException("Multi-up PDF preparation required before printing.");
+                    var item = new Document {
+                        Id = Field(doc, "id"), File = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".pdf"),
+                        Printer = printer, Paper = Field(settings, "paperSize"), Range = Field(settings, "pageRange"),
+                        Copies = Convert.ToInt32(settings["copies"]), Color = Field(settings, "colorMode") == "color",
+                        Landscape = Field(doc, "resolvedOrientation") == "landscape", Duplex = Field(settings, "sides") == "double",
+                        ShortEdge = Field(doc, "resolvedDuplexEdge") == "short-edge"
+                    };
+                    docs.Add(item);
+                }
+                if (docs.Count == 0) throw new InvalidOperationException("Empty order.");
+                foreach (var doc in docs) await cloud.Download(orderId, doc.Id, token, doc.File).ConfigureAwait(false);
+                foreach (var doc in docs) {
+                    submitted = true;
+                    PrintEngine.SubmitPdf(engine, doc.File, doc.Printer, doc.Copies, doc.Paper,
+                        doc.Color, doc.Landscape, doc.Duplex, doc.ShortEdge, doc.Range);
+                }
+                // Physical completion cannot be inferred from PDF engine exit.
+                reporting = true;
+                await cloud.Report(orderId, token, false, "PDF jobs submitted to spooler; physical completion requires reconciliation until spooler tracking is integrated. Do not reprint blindly.").ConfigureAwait(false);
+            } catch (Exception) {
+                if (!reporting && !String.IsNullOrEmpty(orderId) && !String.IsNullOrEmpty(token)) {
+                    try { await cloud.Report(orderId, token, false, submitted ?
+                        "Print outcome uncertain. Inspect printer before reprint." :
+                        "Preflight or download failed before print submission.").ConfigureAwait(false); } catch { }
+                }
+                throw;
+            } finally {
+                if (folder != null) { try { Directory.Delete(folder, true); } catch { } }
+                gate.Release();
+            }
+        }
+    }
+}
