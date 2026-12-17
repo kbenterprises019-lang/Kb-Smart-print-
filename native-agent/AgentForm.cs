@@ -27,11 +27,25 @@ namespace KB.SmartPrint {
             key.UseSystemPasswordChar = true;
             canon.DropDownStyle = epson.DropDownStyle = ComboBoxStyle.DropDownList;
             canon.Items.Add(""); epson.Items.Add("");
-            foreach (var printer in PrintEngine.InstalledPrinters()) { canon.Items.Add(printer); epson.Items.Add(printer); }
+            
             AddField(panel, "Branch ID", branch);
             AddField(panel, "Activation key", key);
             AddField(panel, "Canon queue", canon);
             AddField(panel, "Epson queue", epson);
+            var detect = new Button { Text = "Detect local printers", AutoSize = true };
+            panel.Controls.Add(detect); panel.SetColumnSpan(detect, 2);
+            detect.Click += (s,e) => {
+                try {
+                    string oldCanon = Convert.ToString(canon.SelectedItem);
+                    string oldEpson = Convert.ToString(epson.SelectedItem);
+                    var names = PrintEngine.InstalledPrinters();
+                    canon.Items.Clear(); epson.Items.Clear();
+                    canon.Items.Add(""); epson.Items.Add("");
+                    foreach (var name in names) { canon.Items.Add(name); epson.Items.Add(name); }
+                    canon.SelectedItem = oldCanon; epson.SelectedItem = oldEpson;
+                    status.Text = "Local printer detection completed. No print submitted.";
+                } catch { status.Text = "Printer detection failed. Check Windows printer settings."; }
+            };
             activate.Text = "Validate and save"; activate.AutoSize = true;
             panel.Controls.Add(activate); panel.SetColumnSpan(activate, 2);
             status.AutoSize = true; status.MaximumSize = new Size(450, 0);
@@ -53,6 +67,8 @@ namespace KB.SmartPrint {
                 try {
                     config = BranchConfiguration.Load();
                     branch.Text = config.BranchId; key.Text = config.AgentKey;
+                    if (!canon.Items.Contains(config.CanonPrinter)) canon.Items.Add(config.CanonPrinter);
+                    if (!epson.Items.Contains(config.EpsonPrinter)) epson.Items.Add(config.EpsonPrinter);
                     canon.SelectedItem = config.CanonPrinter; epson.SelectedItem = config.EpsonPrinter;
                     await ActivateBranchAsync();
                 } catch { status.Text = "Enter branch configuration."; }
