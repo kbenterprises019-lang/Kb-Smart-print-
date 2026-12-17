@@ -32,6 +32,8 @@ namespace KB.SmartPrint {
             if (!await gate.WaitAsync(0).ConfigureAwait(false)) return;
             string folder = null, orderId = null, token = null;
             bool submitted = false, reporting = false;
+            CancellationTokenSource renewalStop = null;
+            Task renewalTask = null;
             try {
                 if (!File.Exists(engine)) throw new IOException("PDF engine missing.");
                 var claim = await cloud.Claim().ConfigureAwait(false);
@@ -42,6 +44,15 @@ namespace KB.SmartPrint {
                 if (String.IsNullOrEmpty(orderId) || String.IsNullOrEmpty(token) ||
                     Field(order, "paymentStatus") != "VERIFIED" || Field(order, "printStatus") != "PRINTING")
                     throw new InvalidOperationException("Invalid authorized claim.");
+                await cloud.Renew(orderId, token).ConfigureAwait(false);
+                renewalStop = new CancellationTokenSource();
+                var stop = renewalStop.Token;
+                renewalTask = Task.Run(async () => {
+                    while (!stop.IsCancellationRequested) {
+                        await Task.Delay(TimeSpan.FromSeconds(45), stop).ConfigureAwait(false);
+                        await cloud.Renew(orderId, token).ConfigureAwait(false);
+                    }
+                });
                 folder = Path.Combine(workRoot, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(folder);
                 var docs = new List<Document>();
@@ -93,6 +104,9 @@ namespace KB.SmartPrint {
                         ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, doc.Slots, doc.Paper, doc.Landscape);
                 }
                 foreach (var doc in docs) {
+                    if (renewalTask.IsFaulted) await renewalTask.ConfigureAwait(false);
+                    await cloud.Renew(orderId, token).ConfigureAwait(false);
+                    if (renewalTask.IsFaulted) await renewalTask.ConfigureAwait(false);
                     var before = SpoolerMonitor.ReadJobs(doc.Printer);
                     submitted = true;
                     journal.Reserve(branchId, orderId, doc.Id);
@@ -112,9 +126,13 @@ namespace KB.SmartPrint {
                     }
                     if (!confirmed) throw new IOException("Spooler completion not confirmed; reconciliation required.");
                 }
+                renewalStop.Cancel();
+                try { await renewalTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
                 reporting = true;
                 await cloud.Report(orderId, token, true, "Windows spooler explicitly reported completion for all matched jobs; physical output not independently verified.").ConfigureAwait(false);
             } catch (Exception) {
+                if (renewalStop != null) renewalStop.Cancel();
+                if (renewalTask != null) { try { await renewalTask.ConfigureAwait(false); } catch { } }
                 if (!reporting && !String.IsNullOrEmpty(orderId) && !String.IsNullOrEmpty(token)) {
                     try { await cloud.Report(orderId, token, false, submitted ?
                         "Print outcome uncertain. Inspect printer before reprint." :
@@ -123,6 +141,7 @@ namespace KB.SmartPrint {
                 throw;
             } finally {
                 if (folder != null) { try { Directory.Delete(folder, true); } catch { } }
+                if (renewalStop != null) renewalStop.Dispose();
                 gate.Release();
             }
         }
