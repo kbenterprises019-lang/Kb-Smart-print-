@@ -61,6 +61,7 @@ import {
 } from './d1Store.ts';
 import {
   deleteFileFromDrive,
+  getDriveQuota,
   downloadFileFromDrive,
   initiateDriveResumableUpload,
   isDriveStorageConfigured,
@@ -2429,6 +2430,16 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       return withCors(jsonResponse({ ok: true, backups }));
     } catch (err) {
       return withCors(jsonResponse({ error: (err as Error).message }, 400));
+    }
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/storage/quota') {
+    const { error } = await requireAdmin(request, env, ['owner']);
+    if (error) return withCors(error);
+    try {
+      return withCors(jsonResponse(await getDriveQuota(env)));
+    } catch {
+      return withCors(jsonResponse({ error: 'Cloud storage capacity is unavailable.' }, 503));
     }
   }
 
