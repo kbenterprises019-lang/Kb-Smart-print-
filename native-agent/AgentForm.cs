@@ -18,7 +18,7 @@ namespace KB.SmartPrint {
         private static readonly bool ProductionPrintingEnabled = false;
         private bool busy, exiting;
         public AgentForm() {
-            Text = "KB Smart Print - Branch Setup";
+            Text = "KB Smart Print - Local Test R4";
             ClientSize = new Size(600, 560);
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16) };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
@@ -100,7 +100,7 @@ namespace KB.SmartPrint {
             timer.Interval = 30000;
             timer.Tick += async (s,e) => await Heartbeat();
             FormClosing += (s,e) => {
-                if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+                if (ProductionPrintingEnabled && !exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
             };
             FormClosed += (s,e) => { timer.Stop(); tray.Dispose(); if (cloud != null) cloud.Dispose(); };
             Shown += async (s,e) => {
