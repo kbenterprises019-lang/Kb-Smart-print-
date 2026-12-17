@@ -26,6 +26,7 @@ export interface DatabaseState {
   promotions: PromotionBanner[];
   staff: StoredStaffRecord[];
   orders: PrintOrder[];
+  verifiedPaymentLedger?: { utr: string; order_id: string; recorded_at: string }[];
 }
 
 const AGENT_HEARTBEAT_TIMEOUT_MS = 90 * 1000;
@@ -810,7 +811,8 @@ export async function exportFullDatabaseState(
   db: D1Database,
   env: WorkerEnv
 ): Promise<DatabaseState> {
-  const [initRow, pricing, paymentSettings, branches, promotions, staff, orders] =
+  await db.prepare(`CREATE TABLE IF NOT EXISTS verified_payment_ledger (utr TEXT PRIMARY KEY, order_id TEXT NOT NULL, recorded_at TEXT NOT NULL)`).run();
+  const [initRow, pricing, paymentSettings, branches, promotions, staff, orders, ledger] =
     await Promise.all([
       db
         .prepare('SELECT value_json FROM app_settings WHERE key = ?')
@@ -822,6 +824,7 @@ export async function exportFullDatabaseState(
       listPromotions(db, false),
       listStaff(db),
       listOrders(db),
+      db.prepare('SELECT utr, order_id, recorded_at FROM verified_payment_ledger ORDER BY utr').all<{ utr: string; order_id: string; recorded_at: string }>(),
     ]);
   const now = new Date().toISOString();
   return {
@@ -834,6 +837,7 @@ export async function exportFullDatabaseState(
     promotions,
     staff,
     orders,
+    verifiedPaymentLedger: ledger.results,
   };
 }
 
