@@ -225,6 +225,34 @@ async function persistVerifiedRelease(env: WorkerEnv, order: PrintOrder): Promis
   return Number(result.meta.changes || 0) === 1;
 }
 
+// Reserve the exact payable amount and insert the order in one SQLite statement.
+// Keep a 24-hour reuse quarantine to reduce late-payment collisions.
+async function reservePaisaOrder(env: WorkerEnv, order: PrintOrder): Promise<boolean> {
+  const basePaisa = Math.round(order.totalAmount * 100);
+  if (!Number.isSafeInteger(basePaisa) || basePaisa <= 0) return false;
+  const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  for (let offset = 1; offset <= 99; offset++) {
+    const candidate = basePaisa + offset;
+    order.totalAmount = candidate / 100;
+    order.payment.amount = order.totalAmount;
+    const result = await env.DB.prepare(`INSERT INTO orders
+      (id, branch_id, branch_name, customer_name, customer_phone, customer_email, payment_status, print_status, total_amount, active_claim_token, claimed_at, print_attempts, max_print_attempts, created_at, updated_at, completed_at, order_json)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM orders WHERE round(total_amount * 100) = ?
+        AND (created_at >= ? OR payment_status IN ('AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION')
+          AND created_at >= ?))`)
+      .bind(order.id, order.branchId, order.branchName, order.customerName, order.customerPhone,
+        order.customerEmail, order.paymentStatus, order.printStatus, order.totalAmount,
+        order.activeClaimToken, order.claimedAt, order.printAttempts, order.maxPrintAttempts,
+        order.createdAt, order.updatedAt, order.completedAt, JSON.stringify(order), candidate,
+        cutoff, cutoff).run();
+    if (Number(result.meta.changes || 0) === 1) return true;
+  }
+  order.totalAmount = basePaisa / 100;
+  order.payment.amount = order.totalAmount;
+  return false;
+}
+
 async function requireAdmin(
   request: Request,
   env: WorkerEnv,
@@ -1057,7 +1085,10 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         ],
       };
 
-      await saveOrder(env.DB, order);
+      if (!(await reservePaisaOrder(env, order))) {
+        await rollbackNewDriveFiles();
+        return withCors(jsonResponse({ error: 'Payment amount slots busy. Please try again later.' }, 409));
+      }
 
       // Consume staged upload records now that the order owns those Google Drive file IDs
       for (const src of resolvedSources) {
@@ -1073,6 +1104,9 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
           {
             order: sanitizeOrderForCustomer(order),
             upiUri,
+            baseAmount: totals.totalAmount,
+            paisaAdjustment: Math.round((order.totalAmount - totals.totalAmount) * 100) / 100,
+            paymentExpiresAt: new Date(Date.parse(order.createdAt) + 15 * 60 * 1000).toISOString(),
             branchOnline: branch.agentStatus === 'online',
           },
           201
