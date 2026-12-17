@@ -30,6 +30,8 @@ export interface WorkerEnv {
   SESSION_SECRET?: string;
   ADMIN_PASSCODE?: string;
   PAYMENT_WEBHOOK_SECRET?: string;
+  GPAY_NOTIFICATION_SECRET?: string;
+  GPAY_NOTIFICATION_PACKAGE?: string;
   UPI_PROVIDER_API_KEY?: string;
   PRINT_AGENT_MASTER_KEY?: string;
   // Google Drive backend storage (Service Account OR OAuth2 Refresh Token)
