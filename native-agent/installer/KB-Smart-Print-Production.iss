@@ -3,13 +3,20 @@
   #define PayloadDir "..\bin\ProductionCheck"
   #define OutputName "KB-Smart-Print-UNSIGNED-INTERNAL-CHECK"
   #define ProductName "KB Smart Print INTERNAL CHECK"
+  #define AppIdentifier "KB.SmartPrint.ProductionCheck"
+#elif Defined(KB_PRIVATE_SIGNING_CHECK)
+  #define PayloadDir "..\bin\ProductionTrustCheck"
+  #define OutputName "KB-Smart-Print-CI-TRUST-FIXTURE"
+  #define ProductName "KB Smart Print CI TRUST FIXTURE"
+  #define AppIdentifier "KB.SmartPrint.ProductionTrustCheck"
 #else
   #define PayloadDir "..\bin\ProductionRelease"
   #define OutputName "KB-Smart-Print-Setup"
   #define ProductName "KB Smart Print"
+  #define AppIdentifier "KB.SmartPrint.Production"
 #endif
 [Setup]
-AppId=KB.SmartPrint.Production
+AppId={#AppIdentifier}
 AppName={#ProductName}
 AppVersion={#AppVersion}
 AppPublisher=KB Enterprises
@@ -49,9 +56,11 @@ end;
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 #ifndef KB_PACKAGING_CHECK
+#ifndef KB_PRIVATE_SIGNING_CHECK
 [Icons]
 Name: "{userprograms}\KB Smart Print"; Filename: "{app}\KB-Smart-Print.exe"
 Name: "{userstartup}\KB Smart Print"; Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--background"
 [Run]
 Filename: "{app}\KB-Smart-Print.exe"; Description: "Start KB Smart Print"; Flags: nowait postinstall skipifsilent
+#endif
 #endif

@@ -15,6 +15,9 @@
   <PropertyGroup Condition="'$(KBProduction)' == 'true'">
     <DefineConstants>$(DefineConstants);KB_PRODUCTION</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(KBTrustFixture)' == 'true'">
+    <DefineConstants>$(DefineConstants);KB_TRUST_FIXTURE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(KBProduction)' == 'true'">
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>KBPublisherSha256</_Parameter1>

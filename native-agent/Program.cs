@@ -15,6 +15,11 @@ namespace KB.SmartPrint {
                 catch { Environment.ExitCode = 1; }
                 return;
             }
+#if KB_TRUST_FIXTURE
+            // A certificate trust fixture cannot run the GUI, cloud queue or document commands.
+            Environment.ExitCode = 3;
+            return;
+#else
             if (args.Length == 2 && args[0] == "--provision-engine") {
                 try {
                     var path = PdfEngineProvisioner.EnsureAsync(args[1]).GetAwaiter().GetResult();
@@ -56,6 +61,7 @@ namespace KB.SmartPrint {
                     Application.Run(form);
                 } finally { mutex.ReleaseMutex(); }
             }
+#endif
         }
     }
 }
