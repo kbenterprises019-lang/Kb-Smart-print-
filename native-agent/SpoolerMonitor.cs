@@ -58,6 +58,31 @@ namespace KB.SmartPrint {
             }
             return match;
         }
+        // Accumulate evidence while the PDF engine is still submitting. A second
+        // matching job is permanently ambiguous, including when observed later.
+        internal sealed class SubmissionEvidence {
+            private readonly HashSet<int> previous = new HashSet<int>();
+            private readonly HashSet<int> observed = new HashSet<int>();
+            private readonly string filename, stem;
+            private bool completed;
+            public SubmissionEvidence(JobSnapshot[] before, string path) {
+                foreach (var item in before) previous.Add(item.Id);
+                filename = System.IO.Path.GetFileName(path);
+                stem = System.IO.Path.GetFileNameWithoutExtension(path);
+            }
+            public void Observe(JobSnapshot[] after) {
+                foreach (var job in after) {
+                    if (previous.Contains(job.Id) || String.IsNullOrWhiteSpace(job.Name)) continue;
+                    string name = System.IO.Path.GetFileName(job.Name);
+                    if (!String.Equals(name, filename, StringComparison.OrdinalIgnoreCase) &&
+                        !String.Equals(name, stem, StringComparison.OrdinalIgnoreCase)) continue;
+                    observed.Add(job.Id);
+                    completed = HasReportedCompletion(job);
+                }
+            }
+            public bool Ambiguous { get { return observed.Count > 1; } }
+            public bool Confirmed { get { return observed.Count == 1 && completed; } }
+        }
         // Only explicit positive spooler status is evidence of completion.
         // A disappearing job is ambiguous, and driver status is not proof of physical output.
         public static bool HasReportedCompletion(JobSnapshot job) {

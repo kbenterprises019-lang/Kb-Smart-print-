@@ -41,20 +41,30 @@ namespace KB.SmartPrint {
         public Task<Dictionary<string, object>> Claim() {
             return Post("/api/agent/jobs/claim", new { });
         }
-        public async Task Download(string orderId, string documentId, string claimToken, string destination) {
+        public async Task Download(string orderId, string documentId, string claimToken, string destination, long expectedBytes) {
+            if (expectedBytes < 1 || expectedBytes > 1073741824L) throw new IOException("Invalid quoted file size.");
             var route = "/api/agent/files/" + Uri.EscapeDataString(orderId) + "/" + Uri.EscapeDataString(documentId) + "?claimToken=" + Uri.EscapeDataString(claimToken);
-            using (var response = await client.GetAsync(route, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false)) {
+            using (var deadline = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(20)))
+            using (var response = await client.GetAsync(route, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false)) {
                 response.EnsureSuccessStatusCode();
+                long? advertised = response.Content.Headers.ContentLength;
+                if (advertised.HasValue && advertised.Value != expectedBytes)
+                    throw new IOException("Downloaded file length differs from order.");
+                // ResponseHeadersRead otherwise has no body deadline. Disposal
+                // also interrupts network streams that ignore cancellation.
+                using (deadline.Token.Register(() => response.Dispose()))
                 using (var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                     var buffer = new byte[65536];
                     long total = 0;
                     int count;
-                    while ((count = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
+                    while ((count = await input.ReadAsync(buffer, 0, buffer.Length, deadline.Token).ConfigureAwait(false)) > 0) {
                         total += count;
-                        if (total > 1073741824L) throw new IOException("Document exceeds supported size.");
-                        await output.WriteAsync(buffer, 0, count).ConfigureAwait(false);
+                        if (total > expectedBytes) throw new IOException("Downloaded file larger than order.");
+                        await output.WriteAsync(buffer, 0, count, deadline.Token).ConfigureAwait(false);
                     }
+                    deadline.Token.ThrowIfCancellationRequested();
+                    if (total != expectedBytes) throw new IOException("Downloaded file incomplete.");
                 }
             }
         }
@@ -68,9 +78,14 @@ namespace KB.SmartPrint {
                     throw new IOException("Print lease renewal not confirmed.");
             } finally { renewGate.Release(); }
         }
-        public Task<Dictionary<string, object>> Report(string orderId, string claimToken, bool completed, string message) {
-            return Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/status",
-                new { claimToken = claimToken, status = completed ? "COMPLETED" : "FAILED", message = message });
+        public async Task Report(string orderId, string claimToken, bool completed, string message) {
+            string status = completed ? "COMPLETED" : "FAILED";
+            var result = await Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/status",
+                new { claimToken = claimToken, status = status, message = message }).ConfigureAwait(false);
+            object ok, actual;
+            if (result == null || !result.TryGetValue("ok", out ok) || !Object.Equals(ok, true) ||
+                !result.TryGetValue("printStatus", out actual) || !Object.Equals(actual, status))
+                throw new IOException("Cloud print status acknowledgement not confirmed.");
         }
         public void Dispose() { client.Dispose(); }
     }
