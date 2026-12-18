@@ -91,6 +91,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Validate signed-release scripts parse safely
+        shell: pwsh
+        run: |
+          foreach ($script in @('Build-SignedRelease.ps1', 'Verify-SignedInstaller.ps1')) {
+            $path = Resolve-Path (Join-Path 'native-agent/installer' $script)
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw "Release script parse failed: $errors" }
+          }
       - name: Compile production variant without a signing key
         shell: pwsh
         run: |
