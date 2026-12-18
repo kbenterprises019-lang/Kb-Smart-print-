@@ -15,11 +15,6 @@ namespace KB.SmartPrint {
                 catch { Environment.ExitCode = 1; }
                 return;
             }
-#if KB_TRUST_FIXTURE
-            // A certificate trust fixture cannot run the GUI, cloud queue or document commands.
-            Environment.ExitCode = 3;
-            return;
-#else
             if (args.Length == 2 && args[0] == "--provision-engine") {
                 try {
                     var path = PdfEngineProvisioner.EnsureAsync(args[1]).GetAwaiter().GetResult();
@@ -41,6 +36,11 @@ namespace KB.SmartPrint {
                 catch { Environment.ExitCode = 1; }
                 return;
             }
+#if KB_TRUST_FIXTURE
+            // Allow local PDF helper/self-check commands above; never open the GUI/cloud queue.
+            Environment.ExitCode = 3;
+            return;
+#else
             if (ReleaseProtocol.IsProductionBinary && !ReleaseProtocol.ProductionBuild) {
                 MessageBox.Show("KB Smart Print cannot start because its approved publisher signature is invalid or unavailable. No orders were claimed.",
                     "KB Smart Print", MessageBoxButtons.OK, MessageBoxIcon.Error);
