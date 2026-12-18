@@ -129,5 +129,6 @@ jobs:
           # This fixture is not a deliverable. Never launch the application GUI or upload the fixture.
           Remove-Item $setup -Force
       - name: Verify private signing mechanics only on disposable Windows runner
+        timeout-minutes: 4
         shell: pwsh
         run: ./native-agent/installer/Test-PrivateSigning.ps1

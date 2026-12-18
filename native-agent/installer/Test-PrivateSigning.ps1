@@ -26,8 +26,10 @@ try {
     $thumb = $cert.Thumbprint
     $public = Join-Path $temp 'ephemeral-fixture.cer'
     Export-Certificate -Cert $cert -FilePath $public | Out-Null
-    Import-Certificate -FilePath $public -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-    Import-Certificate -FilePath $public -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
+    Write-Host 'Installing ephemeral test certificate only in disposable hosted runner trust stores.'
+    Import-Certificate -FilePath $public -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+    Import-Certificate -FilePath $public -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' | Out-Null
+    Write-Host 'Temporary fixture trust installed.'
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { $pin = [BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-', '') }
     finally { $sha.Dispose() }
@@ -82,8 +84,8 @@ try {
     [System.IO.File]::WriteAllBytes($modified, $bytes)
     if ((Get-AuthenticodeSignature -LiteralPath $modified).Status -eq 'Valid') { throw 'Modified fixture incorrectly verified' }
     Remove-Item $modified -Force
-    Remove-Item "Cert:\CurrentUser\TrustedPublisher\$thumb" -Force
-    Remove-Item "Cert:\CurrentUser\Root\$thumb" -Force
+    Remove-Item "Cert:\LocalMachine\TrustedPublisher\$thumb" -Force
+    Remove-Item "Cert:\LocalMachine\Root\$thumb" -Force
     Assert-Exit $exe '--release-check' 1
     Write-Host 'Test-signed installer/uninstaller, tamper refusal and removal of trust verified.'
 } finally {
@@ -93,7 +95,7 @@ try {
     if ($cert) {
         $thumb = $cert.Thumbprint
         foreach ($store in @('Root','TrustedPublisher')) {
-            $path = "Cert:\CurrentUser\$store\$thumb"
+            $path = "Cert:\LocalMachine\$store\$thumb"
             if (Test-Path $path) { Remove-Item $path -Force }
         }
         $path = "Cert:\CurrentUser\My\$thumb"
