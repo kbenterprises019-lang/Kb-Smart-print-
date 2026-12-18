@@ -1,0 +1,82 @@
+name: Cloudflare rollout preparation (no deployment)
+on:
+  push:
+    branches: [kb-cloud-rollout-prep]
+    paths:
+      - '.github/workflows/cloud-rollout-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kb-cloud-rollout-prep
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/kb-cloud-rollout-prep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Protect native production rollout
+        run: |
+          python3 - <<'PY'
+          import sqlite3, tomllib
+          from pathlib import Path
+          config = tomllib.loads(Path('wrangler.toml').read_text())
+          assert config['name'] == 'kb-smart-print-api'
+          assert config['vars']['KB_LIVE_PRINTING'] == 'false'
+          assert config['vars']['KB_LIVE_BRANCH_IDS'] == '[]'
+          assert config['vars']['APP_URL'] == 'https://kb-smart-print-api.kbenterprises019.workers.dev'
+          assert config['vars']['ALLOWED_ORIGINS'] == 'https://kb-smart-print.pages.dev'
+          assert config['d1_databases'][0]['binding'] == 'DB'
+          assert config['d1_databases'][0]['database_name'] == 'kb-smart-print-db'
+          # Apply the checked-in schema only to a fresh in-memory SQLite database.
+          # No existing D1 database or customer data is accessed.
+          with sqlite3.connect(':memory:') as db:
+              files = sorted(Path('migrations').glob('*.sql'))
+              assert files
+              for f in files:
+                  db.executescript(f.read_text())
+              tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+              assert {'app_settings', 'branches', 'staff', 'orders'}.issubset(tables)
+              assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+          print('Live printing remains disabled; local schema valid.')
+          PY
+      - name: Install build dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Build production-compatible Pages frontend
+        env:
+          VITE_API_BASE_URL: 'https://kb-smart-print-api.kbenterprises019.workers.dev'
+        run: |
+          npm run build
+          test -s dist/index.html
+          test -s dist/manifest.webmanifest
+          test -s dist/sw.js
+          grep -rlF 'https://kb-smart-print-api.kbenterprises019.workers.dev' dist/assets --include='*.js' >/dev/null
+      - name: Bundle Worker with pinned official Cloudflare CLI (dry-run only)
+        run: |
+          npx --yes --package=wrangler@4.176.0 wrangler deploy --config wrangler.toml --dry-run --outdir cloud-prepared/worker
+          test -d cloud-prepared/worker
+          find cloud-prepared/worker -maxdepth 1 -type f -name '*.js' -size +0c | grep -q .
+      - name: Prepare cloud-only artifacts
+        run: |
+          mkdir -p cloud-prepared/pages
+          cp -a dist/. cloud-prepared/pages/
+          printf 'Source: %s\nLive printing: DISABLED\nStatus: DRY RUN ONLY - DO NOT DEPLOY WITHOUT RELEASE APPROVAL\n' "$GITHUB_SHA" > cloud-prepared/STATUS.txt
+          (cd cloud-prepared && find pages worker -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Store deployment preparation artifacts only
+        uses: actions/upload-artifact@v4
+        with:
+          name: kb-cloud-prepared-no-deploy
+          path: cloud-prepared/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
