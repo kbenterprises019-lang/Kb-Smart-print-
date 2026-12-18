@@ -1,0 +1,33 @@
+name: Private signed candidate (encrypted delivery only)
+on:
+  push:
+    branches: [kb-consolidated-release]
+    paths:
+      - 'native-agent/installer/private-release-request.json'
+permissions:
+  contents: read
+jobs:
+  private-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build, validate, encrypt, and destroy temporary signing key
+        shell: pwsh
+        run: ./native-agent/installer/Build-PrivateCandidate.ps1
+      - name: Publish encrypted transport only
+        uses: actions/upload-artifact@v4
+        with:
+          name: KB-Private-Encrypted-Delivery
+          path: |
+            ${{ runner.temp }}/KB-Private-Encrypted/payload.enc
+            ${{ runner.temp }}/KB-Private-Encrypted/wrapped-key.bin
+            ${{ runner.temp }}/KB-Private-Encrypted/nonce.bin
+            ${{ runner.temp }}/KB-Private-Encrypted/tag.bin
+          if-no-files-found: error
+          retention-days: 1

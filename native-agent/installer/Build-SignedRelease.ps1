@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$CertificateThumbprint,
-    [Parameter(Mandatory)][ValidatePattern('^https://[a-zA-Z0-9.-]+(/[a-zA-Z0-9._/-]*)?$')][string]$TimestampUrl,
+    [Parameter(Mandatory)][ValidatePattern('^(https://[a-zA-Z0-9.-]+(/[a-zA-Z0-9._/-]*)?|http://timestamp\.digicert\.com)$')][string]$TimestampUrl,
     [Parameter(Mandatory)][string]$SignToolPath,
     [Parameter(Mandatory)][string]$InnoCompilerPath
 )
