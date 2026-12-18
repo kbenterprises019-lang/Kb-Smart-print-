@@ -11,6 +11,14 @@ namespace KB.SmartPrint {
                 catch { Environment.ExitCode = 1; }
                 return;
             }
+            if (args.Length > 0 && args[0] == "--prepare-pdf") {
+                if (args.Length != 9 || (args[8] != "landscape" && args[8] != "portrait")) { Environment.ExitCode = 2; return; }
+                try {
+                    PdfLayoutPreparation.Run(args[1], args[2], Int32.Parse(args[3]), Int32.Parse(args[4]),
+                        Int32.Parse(args[5]), args[6], args[7], args[8] == "landscape");
+                } catch { Environment.ExitCode = 1; }
+                return;
+            }
             if (args.Length > 0 && args[0] == "--convert-docx") {
                 if (args.Length != 3) { Environment.ExitCode = 2; return; }
                 try { WordConverter.ConvertToPdf(args[1], args[2]); }

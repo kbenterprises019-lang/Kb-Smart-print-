@@ -35,6 +35,7 @@ import type {
   PublicBranch,
 } from '../shared/types';
 import { apiUrl } from '../utils/api';
+import { buildPhotoGroup } from '../utils/photoGroup';
 import { type InspectedDocument, inspectUploadedFile } from '../utils/documentInspector';
 import { AppDownloadModal } from './AppDownloadModal';
 import { BranchQrModal } from './BranchQrModal';
@@ -295,6 +296,31 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     } finally {
       setInspectingSection(null);
     }
+  };
+
+  const handlePhotoGroup = async (files: File[], mode: 'bw' | 'color') => {
+    if (!files.length || inspectingSection || submittingOrder) return;
+    if (docs.length >= 20) { setUploadError('Order already contains 20 files.'); return; }
+    setUploadError(null);
+    setInspectingSection(mode);
+    try {
+      const file = await buildPhotoGroup(files);
+      const inspection = await inspectUploadedFile(file);
+      if (inspection.kind !== 'pdf' || inspection.totalPages !== files.length)
+        throw new Error('Prepared photo count could not be verified.');
+      const grouped: QueuedLocalDoc = {
+        clientId: crypto.randomUUID(), file, inspection, totalPages: files.length,
+        sourceLabel: 'Photo group · layout applied when printing',
+        settings: {
+          paperSize: 'A4', colorMode: mode, sides: 'single', orientation: 'portrait',
+          detectedOrientation: inspection.detectedOrientation, duplexEdge: 'auto',
+          copies: 1, pageRange: 'all', pagesPerSheet: 4,
+        },
+      };
+      setDocs((prev) => [...prev, grouped].slice(0, 20));
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not prepare photo group.');
+    } finally { setInspectingSection(null); }
   };
 
   const updateDocSettings = (clientId: string, patch: Partial<PrintDocumentSettings>) => {
@@ -1066,7 +1092,20 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                         </span>
                       )}
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 min-h-[38px]">
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          Group photos
+                          <input type="file" multiple accept=".jpg,.jpeg,.png"
+                            disabled={Boolean(inspectingSection) || submittingOrder}
+                            className="sr-only"
+                            onChange={(e) => {
+                              const files = Array.from(e.currentTarget.files || []);
+                              e.currentTarget.value = '';
+                              void handlePhotoGroup(files, section.mode);
+                            }}
+                          />
+                        </label>
                         <button
                           type="button"
                           onClick={() =>
@@ -1367,7 +1406,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                                 }
                                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 min-h-[40px]"
                               >
-                                {[1, 2, 4, 6, 9].map((n) => (
+                                {[1, 2, 4, 6, 9, 16].map((n) => (
                                   <option key={n} value={n}>
                                     {n} {n === 1 ? 'page per sheet' : 'pages per sheet'}
                                   </option>

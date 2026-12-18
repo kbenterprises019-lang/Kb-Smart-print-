@@ -61,7 +61,8 @@ namespace KB.SmartPrint {
                     if (doc.SourceFile != null && String.Equals(Path.GetExtension(doc.SourceFile), ".docx", StringComparison.OrdinalIgnoreCase))
                         WordPreparation.Prepare(doc.SourceFile, doc.File);
                     else if (doc.SourceFile != null)
-                        ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, doc.Slots, doc.Paper, doc.Landscape);
+                        ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, 1, doc.Paper, doc.Landscape);
+                    PdfLayoutPreparation.Prepare(doc);
                 }
                 // Preflight all documents before any irreversible print submission.
                 foreach (var doc in docs)

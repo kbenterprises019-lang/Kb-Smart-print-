@@ -60,7 +60,10 @@ namespace KB.SmartPrint {
             pdf["routedPrinterId"] = "epson-l3110"; Reject(() => Parse(order)); pdf["routedPrinterId"] = "canon-ir-6575";
             pdf["resolvedDuplexEdge"] = "long-edge"; Reject(() => Parse(order)); pdf["resolvedDuplexEdge"] = "short-edge";
             var config = (Dictionary<string, object>)pdf["settings"];
-            config["pagesPerSheet"] = 4; Reject(() => Parse(order)); config["pagesPerSheet"] = 1;
+            config["pagesPerSheet"] = 4; Reject(() => Parse(order));
+            pdf["effectiveSheets"] = 2; Check(Parse(order)[0].Slots == 4, "4-up quote rejected.");
+            config["pagesPerSheet"] = 3; Reject(() => Parse(order));
+            config["pagesPerSheet"] = 1; pdf["effectiveSheets"] = 4;
             Reject(() => OrderPlan.Parse(order, "branch-1", "Canon queue", "Canon queue", new[] { "Canon queue" }));
             jpg["totalPages"] = 2; Reject(() => Parse(order)); jpg["totalPages"] = 1;
             jpg["sizeBytes"] = 0; Reject(() => Parse(order)); jpg["sizeBytes"] = 500;

@@ -12,7 +12,7 @@ namespace KB.SmartPrint {
     internal sealed class OrderPlan {
         internal sealed class Document {
             public string Id, File, Printer, Paper, Range, SourceFile, Extension;
-            public int Slots, Copies;
+            public int Slots, Copies, TotalPages, SelectedPages;
             public long SizeBytes;
             public bool Color, Landscape, Duplex, ShortEdge;
         }
@@ -106,8 +106,8 @@ namespace KB.SmartPrint {
                 if (route == "epson-l3110" && duplex)
                     throw new InvalidOperationException("Epson L3110 color duplex requires counter assistance.");
                 int slots = (int)Number(settings, "pagesPerSheet", 1, 16);
-                if (slots != 1)
-                    throw new InvalidOperationException("Multi-up grouping requires validated order layout integration.");
+                if (!PdfLayoutPreparation.SupportedSlots(slots))
+                    throw new InvalidOperationException("Unsupported multi-up layout.");
                 var orientation = Field(settings, "orientation");
                 var detected = Field(settings, "detectedOrientation");
                 var resolved = Field(doc, "resolvedOrientation");
@@ -124,12 +124,13 @@ namespace KB.SmartPrint {
                 int total = (int)Number(doc, "totalPages", 1, 2000), selected = (int)Number(doc, "selectedPagesCount", 1, total);
                 if (image && total != 1) throw new InvalidOperationException("Image must have one quoted page.");
                 string range = NormalizeRange(Field(settings, "pageRange"), total, selected);
-                long sheets = (long)(duplex ? (selected + 1) / 2 : selected) * copies;
+                int impressions = PdfLayoutPreparation.Impressions(selected, slots);
+                long sheets = (long)(duplex ? (impressions + 1) / 2 : impressions) * copies;
                 if (Number(doc, "effectiveSheets", 1, 1000000) != sheets)
                     throw new InvalidOperationException("Physical sheet count disagrees with quote.");
                 docs.Add(new Document {
                     Id = id, Extension = ext, Printer = printer, Paper = paper, Range = range,
-                    Slots = slots, Copies = copies, SizeBytes = Number(doc, "sizeBytes", 1, 1073741824L),
+                    Slots = slots, Copies = copies, TotalPages = total, SelectedPages = selected, SizeBytes = Number(doc, "sizeBytes", 1, 1073741824L),
                     Color = mode == "color", Landscape = resolved == "landscape", Duplex = duplex,
                     ShortEdge = resolvedEdge == "short-edge"
                 });

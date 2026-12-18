@@ -24,6 +24,22 @@ jobs:
         run: |
           $p = Start-Process -FilePath 'native-agent/bin/Release/net48/KB-Smart-Print.exe' -ArgumentList '--self-check' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw 'Automatic PC self-check failed' }
+      - name: Preserve dependency license notices
+        shell: pwsh
+        run: |
+          $assets = Get-Content 'native-agent/obj/project.assets.json' -Raw | ConvertFrom-Json
+          $noticeRoot = Join-Path (Resolve-Path 'native-agent/bin/Release/net48') 'ThirdPartyNotices'
+          New-Item $noticeRoot -ItemType Directory -Force | Out-Null
+          foreach ($property in $assets.libraries.PSObject.Properties) {
+            if ($property.Value.type -ne 'package') { continue }
+            $parts = $property.Name.Split('/')
+            $package = Join-Path $env:USERPROFILE ('.nuget/packages/' + $parts[0].ToLowerInvariant() + '/' + $parts[1])
+            if (-not (Test-Path $package)) { continue }
+            $target = Join-Path $noticeRoot ($parts[0] + '-' + $parts[1])
+            New-Item $target -ItemType Directory -Force | Out-Null
+            Get-ChildItem $package -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE|THIRD.?PARTY|COPYING)' -or $_.Extension -eq '.nuspec' } | Copy-Item -Destination $target -Force
+          }
+          Copy-Item 'native-agent/THIRD-PARTY-PDFsharp.txt' $noticeRoot -Force
       - name: Stage optional verified PDF engine
         shell: pwsh
         env:
