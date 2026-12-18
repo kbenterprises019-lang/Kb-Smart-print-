@@ -6,6 +6,10 @@ namespace KB.SmartPrint {
     internal static class Program {
         [STAThread]
         private static void Main(string[] args) {
+            if (args.Length == 1 && args[0] == "--release-check") {
+                Environment.ExitCode = !ReleaseProtocol.IsProductionBinary ? 2 : (ReleaseProtocol.ProductionBuild ? 0 : 1);
+                return;
+            }
             if (args.Length == 1 && (args[0] == "--test-journal" || args[0] == "--self-check")) {
                 try { if (args[0] == "--self-check") PcReadinessSelfTest.Run(); else JournalSelfTest.Run(); }
                 catch { Environment.ExitCode = 1; }
@@ -30,6 +34,12 @@ namespace KB.SmartPrint {
                 if (args.Length != 3) { Environment.ExitCode = 2; return; }
                 try { WordConverter.ConvertToPdf(args[1], args[2]); }
                 catch { Environment.ExitCode = 1; }
+                return;
+            }
+            if (ReleaseProtocol.IsProductionBinary && !ReleaseProtocol.ProductionBuild) {
+                MessageBox.Show("KB Smart Print cannot start because its approved publisher signature is invalid or unavailable. No orders were claimed.",
+                    "KB Smart Print", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Environment.ExitCode = 1;
                 return;
             }
             bool acquired;

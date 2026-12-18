@@ -44,7 +44,20 @@ namespace KB.SmartPrint {
             }
         }
         public static BranchConfiguration Load() {
-            byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(ConfigPath), null, DataProtectionScope.CurrentUser);
+            return LoadFrom(ConfigPath);
+        }
+        // Only the signed production application can reuse same-user development settings.
+        // The old encrypted file is never moved or changed; cloud approval is still mandatory.
+        public static BranchConfiguration LoadForStartup() {
+            if (File.Exists(ConfigPath) || !ReleaseProtocol.ProductionBuild) return Load();
+            var previous = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "KB Smart Print Development", "branch.dat");
+            var config = LoadFrom(previous);
+            config.UnattendedPrintingEnabled = true;
+            return config;
+        }
+        private static BranchConfiguration LoadFrom(string path) {
+            byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
             try {
                 var config = new JavaScriptSerializer().Deserialize<BranchConfiguration>(Encoding.UTF8.GetString(plain));
                 if (config == null) throw new InvalidOperationException("Invalid configuration.");

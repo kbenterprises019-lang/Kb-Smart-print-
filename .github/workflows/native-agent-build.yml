@@ -91,3 +91,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Compile production variant without a signing key
+        shell: pwsh
+        run: |
+          $pin = '0' * 64
+          dotnet build native-agent/KB-Smart-Print.csproj --configuration Release -p:KBProduction=true "-p:KBPublisherSha256=$pin" -o native-agent/bin/ProductionCheck
+          if ($LASTEXITCODE -ne 0) { throw 'Production variant compilation failed' }
+      - name: Verify unsigned release is refused
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath 'native-agent/bin/ProductionCheck/KB-Smart-Print.exe' -ArgumentList '--release-check' -Wait -PassThru
+          if ($p.ExitCode -ne 1) { throw 'Unsigned production binary did not fail closed' }
+          $check = Start-Process -FilePath 'native-agent/bin/ProductionCheck/KB-Smart-Print.exe' -ArgumentList '--self-check' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw 'Production self-check failed' }
+      - name: Validate production installer layout (unsigned internal check only)
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc '/DKB_PACKAGING_CHECK' 'native-agent/installer/KB-Smart-Print-Production.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Production layout compilation failed' }
+          $setup = Resolve-Path 'native-agent/installer/output/KB-Smart-Print-UNSIGNED-INTERNAL-CHECK.exe'
+          $dest = Join-Path $env:RUNNER_TEMP 'KB-Production-Layout-Check'
+          $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dest + '"')) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Production layout installation failed' }
+          $p = Start-Process -FilePath (Join-Path $dest 'KB-Smart-Print.exe') -ArgumentList '--release-check' -Wait -PassThru
+          if ($p.ExitCode -ne 1) { throw 'Installed unsigned image did not refuse production' }
+          # This fixture is not a deliverable. Never launch the application GUI or upload the fixture.
+          Remove-Item $setup -Force

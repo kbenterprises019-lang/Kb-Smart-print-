@@ -20,7 +20,7 @@ namespace KB.SmartPrint {
         private string managedEngine;
         private bool busy, exiting;
         public AgentForm() {
-            Text = "KB Smart Print - PC Readiness";
+            Text = ProductionPrintingEnabled ? "KB Smart Print - Automatic Printing" : "KB Smart Print - PC Readiness";
             ClientSize = new Size(660, 650);
             MinimumSize = new Size(640, 600);
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16), AutoScroll = true };
@@ -44,6 +44,8 @@ namespace KB.SmartPrint {
             readiness.AutoSize = true;
             readiness.MaximumSize = new Size(570, 0);
             panel.Controls.Add(readiness); panel.SetColumnSpan(readiness, 2);
+            // Production does not prompt the shop keeper to perform test prints.
+            if (!ProductionPrintingEnabled) {
             var testMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             testMode.Items.AddRange(new object[] { "Canon A4 B&W simplex", "Canon A4 portrait duplex", "Canon A4 landscape duplex", "Epson A4 colour simplex" });
             testMode.SelectedIndex = 0;
@@ -72,6 +74,7 @@ namespace KB.SmartPrint {
                 } catch (Exception ex) { status.Text = "Test not confirmed: " + ex.Message + " Do not retry until spooler checked."; }
                 finally { busy = false; testPdf.Enabled = true; activate.Enabled = true; }
             };
+            }
             activate.Text = ProductionPrintingEnabled ? "Activate automatic printing" : "Validate and save"; activate.AutoSize = true;
             panel.Controls.Add(activate); panel.SetColumnSpan(activate, 2);
             status.AutoSize = true; status.MaximumSize = new Size(450, 0);
@@ -91,7 +94,7 @@ namespace KB.SmartPrint {
             FormClosed += (s,e) => { timer.Stop(); tray.Dispose(); if (cloud != null) cloud.Dispose(); };
             Shown += async (s,e) => {
                 try {
-                    config = BranchConfiguration.Load();
+                    config = BranchConfiguration.LoadForStartup();
                     branch.Text = config.BranchId; key.Text = config.AgentKey;
                 } catch { /* Local readiness does not require activation. */ }
                 RefreshPrinterChoices();
@@ -99,7 +102,9 @@ namespace KB.SmartPrint {
                 await PrepareEngineAsync();
                 if (config != null && config.UnattendedPrintingEnabled && ProductionPrintingEnabled) await ActivateBranchAsync(true);
                 else if (!String.IsNullOrEmpty(managedEngine) || System.IO.File.Exists(FindPdfEngine()))
-                    status.Text = "Local monitoring active. Live cloud printing is not enabled.";
+                    status.Text = ProductionPrintingEnabled
+                        ? "Enter your branch activation details once to connect automatic printing."
+                        : "Local monitoring active. Live cloud printing is not enabled.";
                 await RefreshReadiness();
                 timer.Start();
             };
@@ -166,6 +171,12 @@ namespace KB.SmartPrint {
                     CanonPrinter = Convert.ToString(canon.SelectedItem), EpsonPrinter = Convert.ToString(epson.SelectedItem),
                     ServerUrl = "https://kb-smart-print-api.kbenterprises019.workers.dev" };
                 c.Validate();
+                if (restoreSaved && ProductionPrintingEnabled) {
+                    var installed = PrintEngine.InstalledPrinters();
+                    if (!String.IsNullOrEmpty(c.CanonPrinter) && !Array.Exists(installed, n => String.Equals(n, c.CanonPrinter, StringComparison.OrdinalIgnoreCase)) ||
+                        !String.IsNullOrEmpty(c.EpsonPrinter) && !Array.Exists(installed, n => String.Equals(n, c.EpsonPrinter, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException("Saved printer queue unavailable.");
+                }
                 if (!ProductionPrintingEnabled) {
                     c.Save();
                     config = c;

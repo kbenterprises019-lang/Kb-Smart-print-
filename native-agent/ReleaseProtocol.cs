@@ -4,8 +4,10 @@ using System.Collections.Generic;
 namespace KB.SmartPrint {
     internal static class ReleaseProtocol {
 #if KB_PRODUCTION
-        internal static readonly bool ProductionBuild = true;
+        internal static readonly bool IsProductionBinary = true;
+        internal static readonly bool ProductionBuild = SignedRelease.IsApproved();
 #else
+        internal static readonly bool IsProductionBinary = false;
         internal static readonly bool ProductionBuild = false;
 #endif
         internal const int Version = 3;
