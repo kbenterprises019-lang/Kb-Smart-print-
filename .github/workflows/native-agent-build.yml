@@ -40,25 +40,23 @@ jobs:
             Get-ChildItem $package -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE|THIRD.?PARTY|COPYING)' -or $_.Extension -eq '.nuspec' } | Copy-Item -Destination $target -Force
           }
           Copy-Item 'native-agent/THIRD-PARTY-PDFsharp.txt' $noticeRoot -Force
-      - name: Stage optional verified PDF engine
+      - name: Verify official PDF engine provisioning on isolated runner
         shell: pwsh
-        env:
-          PDF_ENGINE_SHA256: ${{ vars.KB_PDF_ENGINE_SHA256 }}
         run: |
-          $archive = 'native-agent/vendor/SumatraPDF-portable.zip'
-          if (-not (Test-Path $archive)) {
-            Write-Warning 'PDF engine archive not supplied; development build only.'
-            exit 0
-          }
-          if ($env:PDF_ENGINE_SHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Expected PDF engine SHA256 missing' }
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:PDF_ENGINE_SHA256) { throw 'PDF engine checksum mismatch' }
-          $stage = Join-Path $env:RUNNER_TEMP 'kb-pdf-engine'
-          Expand-Archive $archive $stage -Force
-          $engines = @(Get-ChildItem $stage -Recurse -File -Filter 'SumatraPDF.exe')
-          if ($engines.Count -ne 1) { throw 'Expected exactly one SumatraPDF executable' }
-          $signature = Get-AuthenticodeSignature $engines[0].FullName
-          if ($signature.Status -ne 'Valid') { throw 'PDF engine signature is not valid' }
-          Copy-Item (Join-Path $engines[0].DirectoryName '*') 'native-agent/bin/Release/net48/' -Recurse -Force
+          $root = Join-Path $env:RUNNER_TEMP 'kb-pdf-engine-check'
+          $exe = Resolve-Path 'native-agent/bin/Release/net48/KB-Smart-Print.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList ('--provision-engine "' + $root + '"') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Official PDF engine provisioning failed' }
+          $engine = Join-Path $root 'SumatraPDF.exe'
+          if (-not (Test-Path $engine)) { throw 'Verified PDF engine missing' }
+          $signature = Get-AuthenticodeSignature $engine
+          Write-Host "Publisher Authenticode status: $($signature.Status)"
+          if ($signature.Status -ne 'Valid') { Write-Warning 'Publisher signature requires release review; development only.' }
+          $again = Start-Process -FilePath $exe -ArgumentList ('--provision-engine "' + $root + '"') -Wait -PassThru
+          if ($again.ExitCode -ne 0) { throw 'Existing verified engine could not be reused' }
+          [System.IO.File]::AppendAllText($engine, 'tamper check')
+          $tampered = Start-Process -FilePath $exe -ArgumentList ('--provision-engine "' + $root + '"') -Wait -PassThru
+          if ($tampered.ExitCode -eq 0) { throw 'Modified PDF engine was accepted' }
       - name: Upload development build
         uses: actions/upload-artifact@v4
         with:

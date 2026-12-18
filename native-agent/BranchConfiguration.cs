@@ -11,9 +11,10 @@ namespace KB.SmartPrint {
         public string CanonPrinter { get; set; }
         public string EpsonPrinter { get; set; }
         public string ServerUrl { get; set; }
+        public bool UnattendedPrintingEnabled { get; set; }
         public static string ConfigPath {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "KB Smart Print Development", "branch.dat"); }
+                ReleaseProtocol.ProductionBuild ? "KB Smart Print" : "KB Smart Print Development", "branch.dat"); }
         }
         public void Validate() {
             if (String.IsNullOrWhiteSpace(BranchId) || String.IsNullOrWhiteSpace(AgentKey))

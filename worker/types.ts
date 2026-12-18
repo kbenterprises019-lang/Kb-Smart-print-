@@ -34,6 +34,7 @@ export interface WorkerEnv {
   GPAY_NOTIFICATION_PACKAGE?: string;
   UPI_PROVIDER_API_KEY?: string;
   PRINT_AGENT_MASTER_KEY?: string;
+  KB_LIVE_PRINTING?: string;
   // Google Drive backend storage (Service Account OR OAuth2 Refresh Token)
   GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;

@@ -16,7 +16,8 @@ namespace KB.SmartPrint {
         private BranchConfiguration config;
         private QueueController queue;
         // Development builds cannot claim live orders until release validation.
-        private static readonly bool ProductionPrintingEnabled = false;
+        private static readonly bool ProductionPrintingEnabled = ReleaseProtocol.ProductionBuild;
+        private string managedEngine;
         private bool busy, exiting;
         public AgentForm() {
             Text = "KB Smart Print - PC Readiness";
@@ -71,7 +72,7 @@ namespace KB.SmartPrint {
                 } catch (Exception ex) { status.Text = "Test not confirmed: " + ex.Message + " Do not retry until spooler checked."; }
                 finally { busy = false; testPdf.Enabled = true; activate.Enabled = true; }
             };
-            activate.Text = "Validate and save"; activate.AutoSize = true;
+            activate.Text = ProductionPrintingEnabled ? "Activate automatic printing" : "Validate and save"; activate.AutoSize = true;
             panel.Controls.Add(activate); panel.SetColumnSpan(activate, 2);
             status.AutoSize = true; status.MaximumSize = new Size(450, 0);
             panel.Controls.Add(status); panel.SetColumnSpan(status, 2);
@@ -95,8 +96,11 @@ namespace KB.SmartPrint {
                 } catch { /* Local readiness does not require activation. */ }
                 RefreshPrinterChoices();
                 await RefreshReadiness();
-                if (config != null && ProductionPrintingEnabled) await ActivateBranchAsync();
-                else status.Text = "Local monitoring active. Live cloud printing is not enabled.";
+                await PrepareEngineAsync();
+                if (config != null && config.UnattendedPrintingEnabled && ProductionPrintingEnabled) await ActivateBranchAsync(true);
+                else if (!String.IsNullOrEmpty(managedEngine) || System.IO.File.Exists(FindPdfEngine()))
+                    status.Text = "Local monitoring active. Live cloud printing is not enabled.";
+                await RefreshReadiness();
                 timer.Start();
             };
         }
@@ -139,19 +143,26 @@ namespace KB.SmartPrint {
         private static object[] Printers(BranchConfiguration c) {
             return new object[] { Printer("canon-ir-6575", c.CanonPrinter), Printer("epson-l3110", c.EpsonPrinter) };
         }
-        private static string FindPdfEngine() {
+        private async Task PrepareEngineAsync() {
+            if (!ProductionPrintingEnabled && System.IO.File.Exists(FindPdfEngine())) return;
+            status.Text = "Preparing the official PDF engine. Please wait.";
+            try { managedEngine = await PdfEngineProvisioner.EnsureAsync(PdfEngineProvisioner.Root); }
+            catch { status.Text = "PDF engine preparation unavailable. Existing files were not changed."; }
+        }
+        private string FindPdfEngine() {
+            if (!String.IsNullOrEmpty(managedEngine)) return managedEngine;
             string bundled = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SumatraPDF.exe");
             if (System.IO.File.Exists(bundled)) return bundled;
             string existing = @"C:\KBPrintAgent\SumatraPDF.exe";
             if (System.IO.File.Exists(existing)) return existing;
             return bundled;
         }
-        private async Task ActivateBranchAsync() {
+        private async Task ActivateBranchAsync(bool restoreSaved = false) {
             if (busy) return;
             busy = true; activate.Enabled = false; timer.Stop();
             CloudClient candidate = null;
             try {
-                var c = new BranchConfiguration { BranchId = branch.Text.Trim(), AgentKey = key.Text.Trim(),
+                var c = restoreSaved ? config : new BranchConfiguration { BranchId = branch.Text.Trim(), AgentKey = key.Text.Trim(),
                     CanonPrinter = Convert.ToString(canon.SelectedItem), EpsonPrinter = Convert.ToString(epson.SelectedItem),
                     ServerUrl = "https://kb-smart-print-api.kbenterprises019.workers.dev" };
                 c.Validate();
@@ -161,22 +172,41 @@ namespace KB.SmartPrint {
                     status.Text = "Local development configuration saved. Live cloud connection disabled.";
                     return;
                 }
+                await PrepareEngineAsync();
+                if (String.IsNullOrEmpty(managedEngine)) throw new InvalidOperationException("Verified PDF engine required.");
                 candidate = new CloudClient(c.ServerUrl, c.BranchId, c.AgentKey);
-                await candidate.Heartbeat(Printers(c));
+                if (!ReleaseProtocol.IsApproved(await candidate.ReleaseStatus(), c.BranchId)) {
+                    status.Text = "Cloud live printing is not authorized. No order claimed.";
+                    return;
+                }
+                var heartbeat = await candidate.Heartbeat(Printers(c));
+                object ok;
+                if (heartbeat == null || !heartbeat.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
+                    throw new InvalidOperationException("Cloud connection not confirmed.");
+                c.UnattendedPrintingEnabled = true;
                 c.Save();
                 if (cloud != null) cloud.Dispose();
                 cloud = candidate; candidate = null; config = c;
-                queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print Development", "work"), c.BranchId);
-                status.Text = System.IO.File.Exists(FindPdfEngine()) ? "Connected. PDF engine found. Development printing disabled." : "Connected. PDF engine missing. Development printing disabled.";
+                queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
+                status.Text = "Connected. Automatic printing authorized.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
             finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (!IsDisposed) timer.Start(); }
         }
         private async Task Heartbeat() {
-            if (busy || cloud == null) return;
+            if (busy) return;
+            if (cloud == null) {
+                if (ProductionPrintingEnabled && config != null && config.UnattendedPrintingEnabled)
+                    await ActivateBranchAsync(true);
+                return;
+            }
             busy = true;
             try {
                 await cloud.Heartbeat(Printers(config));
                 if (ProductionPrintingEnabled && queue != null) {
+                    if (!ReleaseProtocol.IsApproved(await cloud.ReleaseStatus(), config.BranchId)) {
+                        status.Text = "Cloud authorization paused. No new orders claimed.";
+                        return;
+                    }
                     await Task.Run(() => queue.ProcessOnce());
                     status.Text = "Connected. Automatic queue active.";
                 } else status.Text = "Connected. Development monitor only.";

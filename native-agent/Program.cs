@@ -11,6 +11,13 @@ namespace KB.SmartPrint {
                 catch { Environment.ExitCode = 1; }
                 return;
             }
+            if (args.Length == 2 && args[0] == "--provision-engine") {
+                try {
+                    var path = PdfEngineProvisioner.EnsureAsync(args[1]).GetAwaiter().GetResult();
+                    if (String.IsNullOrEmpty(path)) Environment.ExitCode = 1;
+                } catch { Environment.ExitCode = 1; }
+                return;
+            }
             if (args.Length > 0 && args[0] == "--prepare-pdf") {
                 if (args.Length != 9 || (args[8] != "landscape" && args[8] != "portrait")) { Environment.ExitCode = 2; return; }
                 try {

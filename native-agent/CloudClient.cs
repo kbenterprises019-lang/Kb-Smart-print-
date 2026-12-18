@@ -38,8 +38,11 @@ namespace KB.SmartPrint {
         public Task<Dictionary<string, object>> Heartbeat(object[] printers) {
             return Post("/api/agent/heartbeat", new { agentVersion = "2.0.0-dev", hostname = Environment.MachineName, platform = "win32", printers = printers });
         }
+        public Task<Dictionary<string, object>> ReleaseStatus() {
+            return Post("/api/agent/release-status", new { protocolVersion = ReleaseProtocol.Version });
+        }
         public Task<Dictionary<string, object>> Claim() {
-            return Post("/api/agent/jobs/claim", new { });
+            return Post("/api/agent/jobs/claim", new { protocolVersion = ReleaseProtocol.Version });
         }
         public async Task Download(string orderId, string documentId, string claimToken, string destination, long expectedBytes) {
             if (expectedBytes < 1 || expectedBytes > 1073741824L) throw new IOException("Invalid quoted file size.");

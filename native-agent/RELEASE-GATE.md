@@ -1,0 +1,9 @@
+# Windows release gate
+
+The normal CI build is a development monitor. It never claims live print orders. Automated Windows checks do not print on a customer's printers.
+
+The original SumatraPDF portable distribution is downloaded directly from its publisher into a versioned per-user directory only when required. It is not redistributed in the installer. The archive SHA-256 is pinned; the extracted executable is checked against that archive. Previously installed printer drivers and existing external PDF engines are not overwritten.
+
+Production enablement is intentionally not part of the development workflow. Required before any release: validate the pinned engine's publisher signature and dependency licensing; sign the final agent and installer with an authorized publisher code-signing certificate and timestamp; validate that artifact against the shop's security policy; review Windows 10 compatibility and existing branch configuration. Compile with KBProduction=true only for the approved release. The authenticated server release-status endpoint must return the matching branch and protocol 3 with livePrintingEnabled true. The default Worker configuration keeps native live printing false. Legacy clients remain unchanged. Do not deploy the development branch or enable this flag as a testing shortcut.
+
+For unattended printing, one-time branch credentials and printer selections are securely saved only after successful activation. Subsequent launches reuse the saved Windows-user configuration. If the engine or cloud authorization is missing or invalid, the native agent must not claim or submit new jobs. Do not disable antivirus or make exclusions. An uncertain print is not automatically resubmitted. No claim of zero antivirus alerts or independently verified physical output is made.

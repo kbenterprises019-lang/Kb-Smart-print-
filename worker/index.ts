@@ -1458,9 +1458,22 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return withCors(jsonResponse({ ok: true, recoveredOrders: recovered, serverTime: now }));
   }
 
+  // Read-only authenticated release gate for the native Windows agent.
+  if (method === 'POST' && pathname === '/api/agent/release-status') {
+    const { branch, error } = await requirePrintAgent(request, env);
+    if (error || !branch) return withCors(error!);
+    return withCors(jsonResponse({ ok: true, branchId: branch.id, protocolVersion: 3,
+      livePrintingEnabled: env.KB_LIVE_PRINTING === 'true' }));
+  }
+
   if (method === 'POST' && pathname === '/api/agent/jobs/claim') {
     const { branch, error } = await requirePrintAgent(request, env);
     if (error || !branch) return withCors(error!);
+    // New native clients explicitly opt in to this gate; preserve existing legacy clients.
+    const claimRequest = await request.json().catch(() => null) as { protocolVersion?: unknown } | null;
+    if (claimRequest && claimRequest.protocolVersion !== undefined &&
+        (claimRequest.protocolVersion !== 3 || env.KB_LIVE_PRINTING !== 'true'))
+      return withCors(jsonResponse({ error: 'Native live printing is not enabled.' }, 403));
 
     const nowMs = Date.now();
     const branchOrders = await listOrdersForBranch(env.DB, branch.id);

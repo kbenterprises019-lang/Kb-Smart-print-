@@ -26,7 +26,11 @@ namespace KB.SmartPrint {
             CancellationTokenSource renewalStop = null;
             Task renewalTask = null;
             try {
-                if (!File.Exists(engine)) throw new IOException("PDF engine missing.");
+                if (!ReleaseProtocol.ProductionBuild) return;
+                if (!ReleaseProtocol.IsApproved(await cloud.ReleaseStatus().ConfigureAwait(false), branchId)) return;
+                string verifiedEngine = PdfEngineProvisioner.VerifiedPath(PdfEngineProvisioner.Root);
+                if (String.IsNullOrEmpty(verifiedEngine) || !String.Equals(Path.GetFullPath(engine), Path.GetFullPath(verifiedEngine), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Verified PDF engine required.");
                 var claim = await cloud.Claim().ConfigureAwait(false);
                 object raw;
                 if (claim == null || !claim.TryGetValue("order", out raw) || raw == null) return;
@@ -72,6 +76,10 @@ namespace KB.SmartPrint {
                     if (renewalTask.IsFaulted) await renewalTask.ConfigureAwait(false);
                     await cloud.Renew(orderId, token).ConfigureAwait(false);
                     if (renewalTask.IsFaulted) await renewalTask.ConfigureAwait(false);
+                    if (!ReleaseProtocol.IsApproved(await cloud.ReleaseStatus().ConfigureAwait(false), branchId))
+                        throw new IOException("Live printing authorization withdrawn.");
+                    if (!String.Equals(PdfEngineProvisioner.VerifiedPath(PdfEngineProvisioner.Root), engine, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("PDF engine no longer verified.");
                     var before = SpoolerMonitor.ReadJobs(doc.Printer);
                     submitted = true;
                     journal.Reserve(branchId, orderId, doc.Id);
