@@ -6,8 +6,8 @@ namespace KB.SmartPrint {
     internal static class Program {
         [STAThread]
         private static void Main(string[] args) {
-            if (args.Length == 1 && args[0] == "--test-journal") {
-                try { JournalSelfTest.Run(); }
+            if (args.Length == 1 && (args[0] == "--test-journal" || args[0] == "--self-check")) {
+                try { if (args[0] == "--self-check") PcReadinessSelfTest.Run(); else JournalSelfTest.Run(); }
                 catch { Environment.ExitCode = 1; }
                 return;
             }
@@ -34,3 +34,4 @@ namespace KB.SmartPrint {
         }
     }
 }
+

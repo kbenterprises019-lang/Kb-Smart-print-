@@ -103,6 +103,10 @@ namespace KB.SmartPrint {
                     else if (doc.SourceFile != null)
                         ImagePreparation.Prepare(new string[] { doc.SourceFile }, doc.File, doc.Slots, doc.Paper, doc.Landscape);
                 }
+                // Preflight all documents before any irreversible print submission.
+                foreach (var doc in docs)
+                    PrintEngine.ValidateSettings(engine, doc.File, doc.Printer, doc.Copies, doc.Paper,
+                        doc.Color, doc.Landscape, doc.Duplex, doc.ShortEdge, doc.Range);
                 foreach (var doc in docs) {
                     if (renewalTask.IsFaulted) await renewalTask.ConfigureAwait(false);
                     await cloud.Renew(orderId, token).ConfigureAwait(false);
@@ -147,3 +151,4 @@ namespace KB.SmartPrint {
         }
     }
 }
+

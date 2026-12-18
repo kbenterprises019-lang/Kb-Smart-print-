@@ -7,7 +7,8 @@ namespace KB.SmartPrint {
     public sealed class AgentForm : Form {
         private readonly TextBox branch = new TextBox(), key = new TextBox();
         private readonly ComboBox canon = new ComboBox(), epson = new ComboBox();
-        private readonly Label status = new Label();
+        private readonly Label status = new Label(), readiness = new Label();
+        private bool checkingReadiness;
         private readonly Button activate = new Button();
         private readonly Timer timer = new Timer();
         private readonly NotifyIcon tray = new NotifyIcon();
@@ -18,9 +19,10 @@ namespace KB.SmartPrint {
         private static readonly bool ProductionPrintingEnabled = false;
         private bool busy, exiting;
         public AgentForm() {
-            Text = "KB Smart Print - Local Test R5";
-            ClientSize = new Size(600, 560);
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16) };
+            Text = "KB Smart Print - PC Readiness";
+            ClientSize = new Size(660, 650);
+            MinimumSize = new Size(640, 600);
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(16), AutoScroll = true };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
             Controls.Add(panel);
@@ -34,40 +36,20 @@ namespace KB.SmartPrint {
             AddField(panel, "Epson queue", epson);
             var detect = new Button { Text = "Detect local printers", AutoSize = true };
             panel.Controls.Add(detect); panel.SetColumnSpan(detect, 2);
-            detect.Click += (s,e) => {
-                try {
-                    string oldCanon = Convert.ToString(canon.SelectedItem);
-                    string oldEpson = Convert.ToString(epson.SelectedItem);
-                    var names = PrintEngine.InstalledPrinters();
-                    canon.Items.Clear(); epson.Items.Clear();
-                    canon.Items.Add(""); epson.Items.Add("");
-                    foreach (var name in names) { canon.Items.Add(name); epson.Items.Add(name); }
-                    canon.SelectedItem = oldCanon; epson.SelectedItem = oldEpson;
-                    status.Text = "Local printer detection completed. No print submitted.";
-                } catch { status.Text = "Printer detection failed. Check Windows printer settings."; }
+            detect.Click += async (s,e) => {
+                RefreshPrinterChoices();
+                await RefreshReadiness();
             };
-            var localTest = new Button { Text = "Check local print readiness", AutoSize = true };
-            panel.Controls.Add(localTest); panel.SetColumnSpan(localTest, 2);
-            localTest.Click += (s,e) => {
-                try {
-                    var c = new System.Drawing.Printing.PrinterSettings { PrinterName = Convert.ToString(canon.SelectedItem) };
-                    var p = new System.Drawing.Printing.PrinterSettings { PrinterName = Convert.ToString(epson.SelectedItem) };
-                    bool canonReady = !String.IsNullOrEmpty(Convert.ToString(canon.SelectedItem)) && c.IsValid;
-                    bool epsonReady = !String.IsNullOrEmpty(Convert.ToString(epson.SelectedItem)) && p.IsValid;
-                    status.Text = "Canon queue: " + (canonReady ? "available" : "not selected or invalid") +
-                        (canonReady ? (c.CanDuplex ? " (duplex supported)" : " (no duplex)") : "") +
-                        "; Epson queue: " + (epsonReady ? "available" : "not selected or invalid") +
-                        "; PDF engine: " + (System.IO.File.Exists(FindPdfEngine()) ? "found" : "missing") +
-                        ". No print submitted.";
-                } catch { status.Text = "Local readiness check failed. No print submitted."; }
-            };
+            readiness.AutoSize = true;
+            readiness.MaximumSize = new Size(570, 0);
+            panel.Controls.Add(readiness); panel.SetColumnSpan(readiness, 2);
             var testMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             testMode.Items.AddRange(new object[] { "Canon A4 B&W simplex", "Canon A4 portrait duplex", "Canon A4 landscape duplex", "Epson A4 colour simplex" });
             testMode.SelectedIndex = 0;
             AddField(panel, "Local test mode", testMode);
             var testPath = new TextBox();
             AddField(panel, "Local PDF full path", testPath);
-            var testPdf = new Button { Text = "Print local test PDF", AutoSize = true };
+            var testPdf = new Button { Text = "Print selected local PDF (optional)", AutoSize = true };
             panel.Controls.Add(testPdf); panel.SetColumnSpan(testPdf, 2);
             testPdf.Click += async (s,e) => {
                 if (busy) return;
@@ -101,21 +83,47 @@ namespace KB.SmartPrint {
             tray.ContextMenuStrip = menu; tray.Visible = true;
             tray.DoubleClick += (s,e) => { Show(); WindowState = FormWindowState.Normal; ActivateWindow(); };
             timer.Interval = 30000;
-            timer.Tick += async (s,e) => await Heartbeat();
+            timer.Tick += async (s,e) => { await RefreshReadiness(); await Heartbeat(); };
             FormClosing += (s,e) => {
-                if (ProductionPrintingEnabled && !exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+                if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
             };
             FormClosed += (s,e) => { timer.Stop(); tray.Dispose(); if (cloud != null) cloud.Dispose(); };
             Shown += async (s,e) => {
                 try {
                     config = BranchConfiguration.Load();
                     branch.Text = config.BranchId; key.Text = config.AgentKey;
-                    if (!canon.Items.Contains(config.CanonPrinter)) canon.Items.Add(config.CanonPrinter);
-                    if (!epson.Items.Contains(config.EpsonPrinter)) epson.Items.Add(config.EpsonPrinter);
-                    canon.SelectedItem = config.CanonPrinter; epson.SelectedItem = config.EpsonPrinter;
-                    await ActivateBranchAsync();
-                } catch { status.Text = "Enter branch configuration."; }
+                } catch { /* Local readiness does not require activation. */ }
+                RefreshPrinterChoices();
+                await RefreshReadiness();
+                if (config != null && ProductionPrintingEnabled) await ActivateBranchAsync();
+                else status.Text = "Local monitoring active. Live cloud printing is not enabled.";
+                timer.Start();
             };
+        }
+        private void RefreshPrinterChoices() {
+            try {
+                var names = PrintEngine.InstalledPrinters();
+                string oldCanon = Convert.ToString(canon.SelectedItem);
+                string oldEpson = Convert.ToString(epson.SelectedItem);
+                if (String.IsNullOrEmpty(oldCanon) && config != null) oldCanon = config.CanonPrinter;
+                if (String.IsNullOrEmpty(oldEpson) && config != null) oldEpson = config.EpsonPrinter;
+                canon.Items.Clear(); epson.Items.Clear();
+                canon.Items.Add(""); epson.Items.Add("");
+                foreach (var name in names) { canon.Items.Add(name); epson.Items.Add(name); }
+                canon.SelectedItem = PcReadiness.SelectQueue(names, oldCanon, true);
+                epson.SelectedItem = PcReadiness.SelectQueue(names, oldEpson, false);
+            } catch { readiness.Text = "Printer detection unavailable. Existing drivers were not changed."; }
+        }
+        private async Task RefreshReadiness() {
+            if (checkingReadiness || IsDisposed) return;
+            checkingReadiness = true;
+            try {
+                string c = Convert.ToString(canon.SelectedItem), p = Convert.ToString(epson.SelectedItem);
+                string engine = FindPdfEngine();
+                string summary = await Task.Run(() => PcReadiness.Describe(c, p, engine));
+                if (!IsDisposed) readiness.Text = summary;
+            } catch { if (!IsDisposed) readiness.Text = "Local status unavailable; no print submitted."; }
+            finally { checkingReadiness = false; }
         }
         private void ActivateWindow() { base.Activate(); }
         private static void AddField(TableLayoutPanel panel, string label, Control control) {
@@ -161,7 +169,7 @@ namespace KB.SmartPrint {
                 queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print Development", "work"), c.BranchId);
                 status.Text = System.IO.File.Exists(FindPdfEngine()) ? "Connected. PDF engine found. Development printing disabled." : "Connected. PDF engine missing. Development printing disabled.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
-            finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (cloud != null) timer.Start(); }
+            finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (!IsDisposed) timer.Start(); }
         }
         private async Task Heartbeat() {
             if (busy || cloud == null) return;
@@ -178,3 +186,4 @@ namespace KB.SmartPrint {
         }
     }
 }
+

@@ -1,5 +1,5 @@
-#define AppName "KB Smart Print Development Monitor"
-#define AppVersion "2.0.0-dev"
+#define AppName "KB Smart Print PC Readiness"
+#define AppVersion "2.0.1-dev"
 [Setup]
 AppId=KB.SmartPrint.DevelopmentMonitor
 AppName={#AppName}
@@ -9,14 +9,17 @@ DefaultGroupName={#AppName}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 OutputDir=output
-OutputBaseFilename=KB-Smart-Print-DEVELOPMENT-Setup
+OutputBaseFilename=KB-Smart-Print-PC-Readiness-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 MinVersion=10.0
 Uninstallable=yes
-CloseApplications=no
+CloseApplications=yes
+RestartApplications=no
 DisableProgramGroupPage=yes
+DisableDirPage=yes
+DisableReadyPage=yes
 CreateUninstallRegKey=yes
 [Code]
 function InitializeSetup(): Boolean;
@@ -29,3 +32,12 @@ begin
 end;
 [Files]
 Source: "..\bin\Release\net48\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Tasks]
+Name: "autostart"; Description: "Start KB Smart Print when I sign in to Windows"
+[Icons]
+Name: "{userprograms}\KB Smart Print PC Readiness"; Filename: "{app}\KB-Smart-Print.exe"
+Name: "{userstartup}\KB Smart Print PC Readiness"; Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--background"; Tasks: autostart
+[Run]
+Filename: "{app}\KB-Smart-Print.exe"; Description: "Open KB Smart Print"; Flags: nowait postinstall skipifsilent
+

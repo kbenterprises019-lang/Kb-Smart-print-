@@ -13,7 +13,7 @@ namespace KB.SmartPrint {
             return names.ToArray();
         }
 
-        public static void SubmitPdf(string engine, string file, string printer,
+        public static string[] ValidateSettings(string engine, string file, string printer,
             int copies, string paper, bool color, bool landscape, bool duplex,
             bool shortEdge, string range) {
             if (!File.Exists(engine) || !File.Exists(file))
@@ -27,6 +27,13 @@ namespace KB.SmartPrint {
             if (duplex && !settings.CanDuplex) throw new InvalidOperationException("Printer does not support automatic duplex.");
             if (copies < 1 || copies > 500 || (paper != "A4" && paper != "A3"))
                 throw new ArgumentException("Invalid print settings.");
+            bool supportsPaper = false;
+            foreach (PaperSize size in settings.PaperSizes) {
+                if ((paper == "A4" && (size.Kind == PaperKind.A4 || (Math.Abs(size.Width - 827) <= 5 && Math.Abs(size.Height - 1169) <= 5))) ||
+                    (paper == "A3" && (size.Kind == PaperKind.A3 || (Math.Abs(size.Width - 1169) <= 5 && Math.Abs(size.Height - 1654) <= 5)))) supportsPaper = true;
+            }
+            if (!supportsPaper) throw new InvalidOperationException("Requested paper size not supported by selected queue.");
+            if (color && !settings.SupportsColor) throw new InvalidOperationException("Selected queue does not report color support.");
             var tokens = new List<string> {
                 copies.ToString() + "x", landscape ? "landscape" : "portrait",
                 color ? "color" : "monochrome", "paper=" + paper,
@@ -38,10 +45,17 @@ namespace KB.SmartPrint {
                     throw new ArgumentException("Invalid page range.");
                 tokens.Add(range);
             }
+            return tokens.ToArray();
+        }
+
+        public static void SubmitPdf(string engine, string file, string printer,
+            int copies, string paper, bool color, bool landscape, bool duplex,
+            bool shortEdge, string range) {
+            var tokens = ValidateSettings(engine, file, printer, copies, paper, color, landscape, duplex, shortEdge, range);
             var info = new ProcessStartInfo {
                 FileName = Path.GetFullPath(engine),
                 Arguments = "-silent -print-to \"" + printer + "\" -print-settings \"" +
-                    String.Join(",", tokens.ToArray()) + "\" \"" + Path.GetFullPath(file) + "\"",
+                    String.Join(",", tokens) + "\" \"" + Path.GetFullPath(file) + "\"",
                 UseShellExecute = false, CreateNoWindow = true
             };
             using (var process = Process.Start(info)) {
@@ -57,3 +71,4 @@ namespace KB.SmartPrint {
         }
     }
 }
+

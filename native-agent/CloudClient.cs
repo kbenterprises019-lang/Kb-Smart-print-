@@ -10,7 +10,7 @@ using System.Collections.Generic;
 namespace KB.SmartPrint {
     public sealed class CloudClient : IDisposable {
         private readonly HttpClient client;
-        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        private readonly System.Threading.SemaphoreSlim renewGate = new System.Threading.SemaphoreSlim(1, 1);
         public CloudClient(string server, string branch, string key) {
             Uri uri;
             if (!Uri.TryCreate(server, UriKind.Absolute, out uri) ||
@@ -59,11 +59,14 @@ namespace KB.SmartPrint {
             }
         }
         public async Task Renew(string orderId, string claimToken) {
-            var result = await Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/renew",
-                new { claimToken = claimToken }).ConfigureAwait(false);
-            object ok;
-            if (result == null || !result.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
-                throw new IOException("Print lease renewal not confirmed.");
+            await renewGate.WaitAsync().ConfigureAwait(false);
+            try {
+                var result = await Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/renew",
+                    new { claimToken = claimToken }).ConfigureAwait(false);
+                object ok;
+                if (result == null || !result.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
+                    throw new IOException("Print lease renewal not confirmed.");
+            } finally { renewGate.Release(); }
         }
         public Task<Dictionary<string, object>> Report(string orderId, string claimToken, bool completed, string message) {
             return Post("/api/agent/jobs/" + Uri.EscapeDataString(orderId) + "/status",
@@ -72,3 +75,4 @@ namespace KB.SmartPrint {
         public void Dispose() { client.Dispose(); }
     }
 }
+

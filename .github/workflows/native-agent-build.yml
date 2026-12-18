@@ -19,11 +19,11 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Compile native development agent
         run: dotnet build native-agent/KB-Smart-Print.csproj --configuration Release
-      - name: Test duplicate submission journal
+      - name: Run automatic PC and duplicate-journal checks
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath 'native-agent/bin/Release/net48/KB-Smart-Print.exe' -ArgumentList '--test-journal' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw 'Journal regression failed' }
+          $p = Start-Process -FilePath 'native-agent/bin/Release/net48/KB-Smart-Print.exe' -ArgumentList '--self-check' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Automatic PC self-check failed' }
       - name: Stage optional verified PDF engine
         shell: pwsh
         env:
@@ -57,10 +57,23 @@ jobs:
           if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not available on runner' }
           & $iscc 'native-agent/installer/KB-Smart-Print.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate installer on isolated Windows runner
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path 'native-agent/installer/output/KB-Smart-Print-PC-Readiness-Setup.exe'
+          $dest = Join-Path $env:RUNNER_TEMP 'KB-Installer-Smoke'
+          $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""', ('/DIR="' + $dest + '"'))
+          $install = Start-Process -FilePath $setup -ArgumentList $args -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer returned $($install.ExitCode)" }
+          $exe = Join-Path $dest 'KB-Smart-Print.exe'
+          if (-not (Test-Path $exe)) { throw 'Installed application missing' }
+          $check = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw 'Installed application self-check failed' }
       - name: Upload development installer
         uses: actions/upload-artifact@v4
         with:
-          name: KB-Smart-Print-DEVELOPMENT-Setup
-          path: native-agent/installer/output/KB-Smart-Print-DEVELOPMENT-Setup.exe
+          name: KB-Smart-Print-PC-Readiness-Setup
+          path: native-agent/installer/output/KB-Smart-Print-PC-Readiness-Setup.exe
           if-no-files-found: error
           retention-days: 7
+
