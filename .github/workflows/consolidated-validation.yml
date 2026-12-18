@@ -26,4 +26,4 @@ jobs:
         run: npx --no-install esbuild worker/index.ts --bundle --format=esm --platform=browser --outfile=/tmp/kb-worker.js
 
       - name: Payment ledger regression tests
-        run: node --test tests/payment-ledger.test.mjs
+        run: node --test tests/payment-ledger.test.mjs tests/native-release.test.mjs

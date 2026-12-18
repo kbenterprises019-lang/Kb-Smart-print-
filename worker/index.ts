@@ -71,6 +71,7 @@ import {
   uploadSmallFileToDrive,
 } from './driveStorage.ts';
 import type { SessionPayload, WorkerEnv, WorkerExecutionContext } from './types.ts';
+import { nativeReleaseEnabled, nativeClaimAllowed } from './nativeRelease.ts';
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per document
 const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB chunks, aligned to Google Drive's 256 KiB requirement
@@ -1462,8 +1463,11 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   if (method === 'POST' && pathname === '/api/agent/release-status') {
     const { branch, error } = await requirePrintAgent(request, env);
     if (error || !branch) return withCors(error!);
+    const releaseRequest = await request.json().catch(() => null) as { protocolVersion?: unknown } | null;
+    if (releaseRequest?.protocolVersion !== 3)
+      return withCors(jsonResponse({ error: 'Unsupported native agent release protocol.' }, 400));
     return withCors(jsonResponse({ ok: true, branchId: branch.id, protocolVersion: 3,
-      livePrintingEnabled: env.KB_LIVE_PRINTING === 'true' }));
+      livePrintingEnabled: nativeReleaseEnabled(env.KB_LIVE_PRINTING, env.KB_LIVE_BRANCH_IDS, branch.id) }));
   }
 
   if (method === 'POST' && pathname === '/api/agent/jobs/claim') {
@@ -1471,8 +1475,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     if (error || !branch) return withCors(error!);
     // New native clients explicitly opt in to this gate; preserve existing legacy clients.
     const claimRequest = await request.json().catch(() => null) as { protocolVersion?: unknown } | null;
-    if (claimRequest && claimRequest.protocolVersion !== undefined &&
-        (claimRequest.protocolVersion !== 3 || env.KB_LIVE_PRINTING !== 'true'))
+    if (!nativeClaimAllowed(claimRequest?.protocolVersion,
+        nativeReleaseEnabled(env.KB_LIVE_PRINTING, env.KB_LIVE_BRANCH_IDS, branch.id)))
       return withCors(jsonResponse({ error: 'Native live printing is not enabled.' }, 403));
 
     const nowMs = Date.now();
