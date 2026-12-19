@@ -380,7 +380,6 @@ export default function App() {
                 onShareConsumed={() => setIncomingShareId(null)}
                 onPendingUploadsChange={updatePendingPrintUploads}
                 onOpenFreeTools={() => navigateView('tools')}
-                onOpenAdmin={() => openAdminAt('printers')}
                 onOrderCreatedNavigateTrack={(orderId) => {
                   if (navigateView('track')) setTrackingOrderId(orderId);
                 }}
@@ -426,13 +425,6 @@ export default function App() {
             </button>
             <button type="button" onClick={() => navigateView('track')} className="hover:text-slate-900">
               Track Order
-            </button>
-            <button
-              type="button"
-              onClick={() => openAdminAt('printers')}
-              className="hover:text-slate-900"
-            >
-              PC &amp; Printer Setup
             </button>
             <button
               type="button"

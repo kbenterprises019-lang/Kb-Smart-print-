@@ -11,7 +11,6 @@ import {
   Image as ImageIcon,
   MapPin,
   MessageCircle,
-  Monitor,
   Presentation,
   Printer,
   QrCode,
@@ -74,7 +73,6 @@ interface CustomerPrintPortalProps {
   incomingShareId?: string | null;
   onShareConsumed?: () => void;
   onOpenFreeTools?: () => void;
-  onOpenAdmin?: () => void;
   onOrderCreatedNavigateTrack: (orderId: string) => void;
   onPendingUploadsChange?: (pending: boolean) => void;
 }
@@ -105,7 +103,6 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   incomingShareId,
   onShareConsumed,
   onOpenFreeTools,
-  onOpenAdmin,
   onOrderCreatedNavigateTrack,
   onPendingUploadsChange,
 }) => {
@@ -800,7 +797,6 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             branchCode={selectedBranch?.code}
             branchName={selectedBranch?.name}
             onOpenFreeTools={onOpenFreeTools}
-            onOpenAdminWindowsSetup={onOpenAdmin}
           />
           <button
             type="button"
@@ -818,16 +814,6 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             >
               <Wrench className="w-3.5 h-3.5 text-blue-600" />
               Free Tools
-            </button>
-          )}
-          {onOpenAdmin && (
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors min-h-[40px] whitespace-nowrap"
-            >
-              <Monitor className="w-3.5 h-3.5 text-slate-700" />
-              PC &amp; Printer Setup
             </button>
           )}
         </div>
@@ -2031,7 +2017,6 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           branchName={selectedBranch?.name}
           onClose={() => setShowAppModal(false)}
           onOpenFreeTools={onOpenFreeTools}
-          onOpenAdminWindowsSetup={onOpenAdmin}
         />
       )}
 

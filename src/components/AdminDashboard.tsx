@@ -433,7 +433,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'orders', label: 'Orders & Queue', icon: <ShieldCheck className="w-4 h-4" /> },
-    { id: 'printers', label: 'PC Install & Printers', icon: <Printer className="w-4 h-4" /> },
+    { id: 'printers', label: 'PC & Printer Setup', icon: <Printer className="w-4 h-4" /> },
     { id: 'pricing', label: 'Printing Prices', icon: <IndianRupee className="w-4 h-4" /> },
     { id: 'reports', label: 'Customers & Reports', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'branches', label: 'Branches & QR', icon: <Building2 className="w-4 h-4" /> },

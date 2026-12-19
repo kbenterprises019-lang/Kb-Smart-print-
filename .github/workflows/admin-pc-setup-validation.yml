@@ -1,0 +1,40 @@
+name: Admin PC setup validation
+on:
+  push:
+    branches: [kb-admin-pc-setup]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI: 'true'
+      VITE_API_BASE_URL: 'https://kb-smart-print-api.kbenterprises019.workers.dev'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Verify customer/admin separation and installer access
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const admin=fs.readFileSync('src/components/AdminConfigPanels.tsx','utf8');
+          const app=fs.readFileSync('src/App.tsx','utf8');
+          const customer=fs.readFileSync('src/components/CustomerPrintPortal.tsx','utf8');
+          assert(!/agent-zip|windows-suite-zip|Download PC Installer ZIP|Agent ZIP|Test-Printer-Connection/.test(admin));
+          assert(admin.includes('Download Windows Installer (.exe)'));
+          assert(admin.includes("'/api/admin/pc-installer/download'"));
+          assert(admin.includes('!isOwner || !installerStatus?.available'));
+          assert(admin.includes("crypto.subtle.digest('SHA-256', bytes)"));
+          assert(!customer.includes('onOpenAdmin'));
+          assert(!app.includes('PC &amp; Printer Setup'));
+          assert(customer.includes('Are you sure you want to remove'));
+          assert(app.includes('Your uploaded documents and print settings will be lost'));
+          JS

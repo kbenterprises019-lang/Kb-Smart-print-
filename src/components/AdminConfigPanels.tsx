@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
-  Copy,
   DatabaseBackup,
   Download,
   IndianRupee,
@@ -24,7 +23,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { PWAInstallButton } from './PWAInstallButton';
 import { formatINR } from '../shared/pricing';
 import type {
   BackupSnapshotMeta,
@@ -131,8 +129,8 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
     Record<string, { canonQueueName: string; epsonQueueName: string }>
   >({});
   const [savingBranchId, setSavingBranchId] = useState<string | null>(null);
-  const [downloadingSuite, setDownloadingSuite] = useState(false);
-  const [copiedPsCmd, setCopiedPsCmd] = useState(false);
+  const [downloadingInstaller, setDownloadingInstaller] = useState(false);
+  const [installerStatus, setInstallerStatus] = useState<{ available: boolean; prepared: boolean; message: string; sha256?: string; version?: string } | null>(null);
   const [checkingConn, setCheckingConn] = useState(false);
 
   useEffect(() => {
@@ -153,6 +151,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const handleSaveBranchPrinters = async (branch: Branch, rotateAgentKey = false) => {
     const edit = printerEdits[branch.id];
     if (!edit) return;
+    if (rotateAgentKey && !window.confirm('Rotate this branch key? Existing PC agents using the old key will need reactivation.')) return;
     setSavingBranchId(branch.id);
     try {
       const res = await fetch(apiUrl(`/api/admin/branches/${encodeURIComponent(branch.id)}`), {
@@ -169,7 +168,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
       await onRefresh();
       onNotify(
         rotateAgentKey
-          ? `Rotated security key & saved printers for ${branch.name}. Download the updated Windows ZIP for this branch.`
+          ? `Rotated security key and saved printers for ${branch.name}. Previously installed agents using the old key must be reactivated.`
           : `Saved Windows printer names for ${branch.name}.`
       );
     } catch (err) {
@@ -179,41 +178,53 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
     }
   };
 
-  const handleDownloadAgentZip = async (branch: Branch) => {
+  // Only authenticated owners can retrieve the signed native installer; fail closed
+  // rather than fall back to a legacy ZIP or unsigned executable.
+  useEffect(() => {
+    if (activeSection !== 'printers' || !isOwner) return;
+    let stopped = false;
+    const controller = new AbortController();
+    const refresh = async () => {
+      try {
+        const res = await fetch(apiUrl('/api/admin/pc-installer'), {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal,
+        });
+        if (!res.ok) throw new Error('Installer release status unavailable.');
+        const data = await safeReadJson<{ available?: boolean; prepared?: boolean; message?: string; sha256?: string; version?: string }>(res);
+        if (typeof data.available !== 'boolean' || typeof data.prepared !== 'boolean' || typeof data.message !== 'string') throw new Error('Installer status unavailable.');
+        if (!stopped) setInstallerStatus({ available: data.available, prepared: data.prepared, message: data.message, sha256: data.sha256, version: data.version });
+      } catch {
+        if (!stopped) setInstallerStatus({ available: false, prepared: false, message: 'Installer release is not available yet. Existing working agents remain unchanged.' });
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 10000);
+    return () => { stopped = true; controller.abort(); window.clearInterval(timer); };
+  }, [activeSection, isOwner, token]);
+
+  const handleDownloadInstaller = async () => {
+    if (!isOwner || !installerStatus?.available || downloadingInstaller) return;
+    setDownloadingInstaller(true);
     try {
-      const res = await fetch(
-        apiUrl(`/api/admin/branches/${encodeURIComponent(branch.id)}/agent-zip`),
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      if (!res.ok) throw new Error('Failed to generate Windows Print Agent ZIP.');
-      const blob = await res.blob();
-      triggerBlobDownload(blob, `kb-windows-print-agent-${branch.code.toLowerCase()}.zip`);
-      onNotify(
-        `Downloaded 1-Click Windows Installer ZIP for ${branch.name} (includes Setup Wizard, Admin Dashboard launcher & Print Agent).`
-      );
+      const res = await fetch(apiUrl('/api/admin/pc-installer/download'), {
+        headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+      });
+      if (!res.ok) {
+        const data = await safeReadJson<{ error?: string }>(res);
+        throw new Error(data.error || 'The approved installer is unavailable.');
+      }
+      if ((res.headers.get('content-type') || '').split(';')[0] !== 'application/octet-stream')
+        throw new Error('Unexpected installer response.');
+      const bytes = await res.arrayBuffer();
+      if (!installerStatus.sha256 || !window.crypto?.subtle) throw new Error('Cannot verify installer integrity.');
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2, '0')).join('');
+      if (digest !== installerStatus.sha256.toLowerCase()) throw new Error('Installer integrity check failed. Nothing was downloaded.');
+      triggerBlobDownload(new Blob([bytes], { type: 'application/octet-stream' }), 'KB-Smart-Print-Setup.exe');
+      onNotify('Installer downloaded. Open it on your shop PC and follow any Windows publisher prompts.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Download failed.', true);
-    }
-  };
-
-  const handleDownloadMultiBranchSuite = async () => {
-    setDownloadingSuite(true);
-    try {
-      const res = await fetch(apiUrl('/api/admin/windows-suite-zip'), {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error('Failed to generate 2-Branch Windows Installer Pack.');
-      const blob = await res.blob();
-      triggerBlobDownload(blob, 'kb-smart-print-windows-2branch-suite.zip');
-      onNotify(
-        `Downloaded Complete ${branches.length}-Branch Windows Installer Suite with pre-configured folders & Central Admin launcher.`
-      );
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Suite download failed.', true);
     } finally {
-      setDownloadingSuite(false);
+      setDownloadingInstaller(false);
     }
   };
 
@@ -448,126 +459,58 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   };
 
   // =========================================================================
-  // 1. PRINTERS & WINDOWS PRINT AGENT (2-BRANCH WINDOWS INSTALLER SUITE)
+  // 1. PC & PRINTER SETUP — SINGLE NATIVE WINDOWS INSTALLER
   // =========================================================================
   if (activeSection === 'printers') {
     return (
       <div className="space-y-6">
-        {/* Master Windows Download & 2-Branch Setup Banner */}
-        <div className="rounded-2xl border border-blue-200 bg-white overflow-hidden">
-          <div className="h-1.5 w-full bg-blue-600" />
-          <div className="p-6 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="space-y-1.5 max-w-2xl">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-700">
-                  <Monitor className="w-4 h-4" />
-                  <span>Windows Shop PC Installer &amp; 2-Branch Dashboard Suite</span>
-                </div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  1-Click Windows Download &amp; Printer Configuration ({branches.length} Branches)
-                </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Download the ready-to-install Windows package containing all branch folders,
-                  interactive Canon/Epson printer detection (
-                  <code className="font-mono text-slate-900">KB-Smart-Print-Setup.bat</code>),
-                  automatic Windows Startup task, and a dedicated{' '}
-                  <strong>Windows Admin Dashboard desktop shortcut</strong> to maintain all branches
-                  from one screen.
-                </p>
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-2 max-w-2xl">
+              <div className="flex items-center gap-2 text-blue-700">
+                <Monitor className="w-5 h-5" />
+                <h2 className="text-lg font-bold text-slate-900">PC &amp; Printer Setup</h2>
               </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                {(role === 'owner' || role === 'manager') && (
-                  <button
-                    type="button"
-                    disabled={downloadingSuite}
-                    onClick={handleDownloadMultiBranchSuite}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors min-h-[42px] whitespace-nowrap"
-                  >
-                    <Download className="w-4 h-4" />
-                    {downloadingSuite
-                      ? 'Building Windows Pack…'
-                      : `Download ${branches.length}-Branch Windows Pack (.zip)`}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={checkingConn}
-                  onClick={async () => {
-                    setCheckingConn(true);
-                    try {
-                      await onRefresh();
-                      onNotify('Refreshed live Windows PC & printer connectivity status.');
-                    } finally {
-                      setCheckingConn(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 min-h-[42px] whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingConn ? 'animate-spin' : ''}`} />
-                  Check Connectivity
-                </button>
-                <PWAInstallButton label="Install Windows Dashboard App" />
-              </div>
+              <p className="text-sm text-slate-600">
+                One Windows 10/11 (64-bit) installer for the shop PC. It preserves existing printer drivers,
+                detects installed Canon and Epson queues, and starts KB Smart Print when you sign in to Windows.
+              </p>
+              <p className="text-xs text-slate-500">
+                Previously saved compatible branch settings are reused. A new PC without saved settings may need
+                branch activation. Windows publisher approval is required if prompted.
+              </p>
             </div>
-
-            {/* Beginner 3-Step Windows Installation & Printer Connectivity Guide */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <p className="font-bold text-slate-900">1. Connect Printers &amp; Download ZIP</p>
-                <p className="mt-1 text-slate-600">
-                  Connect <strong>Canon 6575 III</strong> (LAN/IP or USB) and{' '}
-                  <strong>Epson L3110</strong> (USB) on Windows, verify names below, and download
-                  the ZIP.
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <p className="font-bold text-slate-900">2. Run 1-Click PC Installer</p>
-                <p className="mt-1 text-slate-600">
-                  Extract on your branch PC and double-click{' '}
-                  <code className="font-mono text-slate-900">KB-Smart-Print-Setup.bat</code> to
-                  auto-detect Windows printers, install Node.js, and create Desktop shortcuts.
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <p className="font-bold text-slate-900">3. Verify Printer Connectivity</p>
-                <p className="mt-1 text-slate-600">
-                  Double-click{' '}
-                  <code className="font-mono text-slate-900">Test-Printer-Connection.bat</code> on
-                  the shop PC. This screen auto-refreshes every 10s and turns <strong>ONLINE</strong>.
-                </p>
-              </div>
-            </div>
-
-            {/* Quick PowerShell Printer Port & Name Diagnostic */}
-            <div className="rounded-xl border border-slate-200 bg-slate-900 text-slate-100 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-slate-400">
-                  Optional: Check exact Windows printer names &amp; USB/LAN ports in PowerShell
-                </p>
-                <code className="mt-1 block font-mono text-blue-300 break-all">
-                  Get-Printer | Format-Table Name, PortName, PrinterStatus
-                </code>
-              </div>
+            {isOwner ? (
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(
-                    'Get-Printer | Format-Table Name, PortName, PrinterStatus'
-                  );
-                  setCopiedPsCmd(true);
-                  window.setTimeout(() => setCopiedPsCmd(false), 2000);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 shrink-0 min-h-[36px]"
+                disabled={!installerStatus?.available || downloadingInstaller}
+                onClick={handleDownloadInstaller}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
               >
-                <Copy className="w-3.5 h-3.5" />
-                {copiedPsCmd ? 'Copied' : 'Copy Command'}
+                <Download className="w-4 h-4" />
+                {downloadingInstaller ? 'Verifying installer…' : 'Download Windows Installer (.exe)'}
               </button>
+            ) : <p className="text-xs text-slate-500">The owner can download the installer.</p>}
+          </div>
+          {isOwner && (
+            <div role="status" className={`rounded-xl border p-3 text-sm ${installerStatus?.available ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+              <p className="font-semibold">{installerStatus?.available ? 'Installer approved for download' : installerStatus?.prepared ? 'Signed installer prepared — release approval pending' : 'Installer availability'}</p>
+              <p className="mt-1 text-xs">{installerStatus?.message || 'Checking the verified installer release…'}</p>
+              {installerStatus?.available && <p className="mt-1 text-xs">The download is checked against the approved SHA-256 fingerprint. No ZIP or separate setup script.</p>}
             </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <p className="text-xs text-slate-600">PC and printer status updates automatically every 10 seconds. A connected PC does not by itself prove physical printing.</p>
+            <button type="button" disabled={checkingConn} onClick={async () => {
+              setCheckingConn(true);
+              try { await onRefresh(); } finally { setCheckingConn(false); }
+            }} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingConn ? 'animate-spin' : ''}`} />
+              Refresh status
+            </button>
           </div>
         </div>
-
-        {/* Per-Branch Printer Configuration & Individual Windows Installer Cards */}
+        {/* Branch-specific live printer status */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {branches.map((branch, branchIdx) => {
             const edit = printerEdits[branch.id] || {
@@ -626,16 +569,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                     </div>
                   </div>
 
-                  {(role === 'owner' || role === 'manager') && (
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadAgentZip(branch)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap min-h-[38px]"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download PC Installer ZIP
-                    </button>
-                  )}
+
                 </div>
 
                 {/* Live Printer Connectivity Cards */}
@@ -702,9 +636,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 {/* Easy Inline Printer Queue Configuration (Owner) */}
                 {isOwner && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                    <p className="text-xs font-bold text-slate-900">
-                      Windows Printer Queue Configuration ({branch.code})
-                    </p>
+                    <p className="text-xs font-bold text-slate-900">Advanced printer queue settings ({branch.code})</p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-700 mb-1">
@@ -763,10 +695,12 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 )}
 
                 {isOwner && (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
-                    <p className="text-slate-500">Branch Agent API Key (kept inside ZIP .env)</p>
-                    <p className="mt-0.5 font-mono text-slate-800 break-all">{branch.agentKey}</p>
-                  </div>
+                  <details className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                    <summary className="font-semibold text-slate-600 cursor-pointer">Advanced: branch activation details</summary>
+                    <p className="mt-2 text-slate-500">Only needed for a PC with no compatible saved activation. Keep the key private.</p>
+                    <p className="mt-1 font-mono text-slate-800 break-all">Branch ID: {branch.id}</p>
+                    <p className="mt-1 font-mono text-slate-800 break-all">{branch.agentKey}</p>
+                  </details>
                 )}
               </div>
             );
@@ -913,14 +847,6 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                       <QrCode className="w-3.5 h-3.5" />
                       Download Counter QR
                     </a>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadAgentZip(branch)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Agent ZIP
-                    </button>
                   </div>
                 )}
               </div>
