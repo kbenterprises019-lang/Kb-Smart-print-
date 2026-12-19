@@ -32,6 +32,8 @@ export interface WorkerEnv {
   PAYMENT_WEBHOOK_SECRET?: string;
   UPI_PROVIDER_API_KEY?: string;
   PRINT_AGENT_MASTER_KEY?: string;
+  KB_LIVE_PRINTING?: string;
+  KB_LIVE_BRANCH_IDS?: string;
   // Google Drive backend storage (Service Account OR OAuth2 Refresh Token)
   GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;

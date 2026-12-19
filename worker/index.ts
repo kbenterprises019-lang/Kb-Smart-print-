@@ -69,6 +69,7 @@ import {
   uploadSmallFileToDrive,
 } from './driveStorage.ts';
 import type { SessionPayload, WorkerEnv, WorkerExecutionContext } from './types.ts';
+import { nativeReleaseEnabled, nativeClaimAllowed } from './nativeRelease.ts';
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per document
 const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB chunks, aligned to Google Drive's 256 KiB requirement
@@ -1300,37 +1301,46 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return withCors(jsonResponse({ ok: true, recoveredOrders: recovered, serverTime: now }));
   }
 
+  // Read-only authenticated release gate for the native Windows agent.
+  if (method === 'POST' && pathname === '/api/agent/release-status') {
+    const { branch, error } = await requirePrintAgent(request, env);
+    if (error || !branch) return withCors(error!);
+    const releaseRequest = await request.json().catch(() => null) as { protocolVersion?: unknown } | null;
+    if (releaseRequest?.protocolVersion !== 3)
+      return withCors(jsonResponse({ error: 'Unsupported native agent release protocol.' }, 400));
+    return withCors(jsonResponse({ ok: true, branchId: branch.id, protocolVersion: 3,
+      livePrintingEnabled: nativeReleaseEnabled(env.KB_LIVE_PRINTING, env.KB_LIVE_BRANCH_IDS, branch.id) }));
+  }
+
   if (method === 'POST' && pathname === '/api/agent/jobs/claim') {
     const { branch, error } = await requirePrintAgent(request, env);
     if (error || !branch) return withCors(error!);
+    // New native clients explicitly opt in to this gate; preserve existing legacy clients.
+    const claimRequest = await request.json().catch(() => null) as { protocolVersion?: unknown } | null;
+    if (!nativeClaimAllowed(claimRequest?.protocolVersion,
+        nativeReleaseEnabled(env.KB_LIVE_PRINTING, env.KB_LIVE_BRANCH_IDS, branch.id)))
+      return withCors(jsonResponse({ error: 'Native live printing is not enabled.' }, 403));
 
     const nowMs = Date.now();
     const branchOrders = await listOrdersForBranch(env.DB, branch.id);
 
-    // Recover stale crashed print leases (> 5 min)
+    // Never automatically requeue a stale physical print claim: output may already exist.
     for (const order of branchOrders) {
-      if (
-        order.paymentStatus === 'VERIFIED' &&
-        order.printStatus === 'PRINTING' &&
-        order.claimedAt &&
-        nowMs - Date.parse(order.claimedAt) > LEASE_TIMEOUT_MS
-      ) {
-        if (order.printAttempts < order.maxPrintAttempts) {
-          order.printStatus = 'QUEUED';
-          order.activeClaimToken = null;
-          order.claimedAt = null;
-          order.auditLog.push({
-            timestamp: new Date().toISOString(),
-            actor: 'Queue Recovery',
-            action: 'LEASE_EXPIRED_REQUEUE',
-            note: 'Previous print claim timed out; re-queued safely.',
-          });
-        } else {
-          order.printStatus = 'FAILED';
-          order.lastPrinterError = 'Exceeded maximum automatic print retry attempts.';
-        }
-        await saveOrder(env.DB, order);
-      }
+      if (order.paymentStatus !== 'VERIFIED' || order.printStatus !== 'PRINTING' ||
+          !order.claimedAt || nowMs - Date.parse(order.claimedAt) <= LEASE_TIMEOUT_MS) continue;
+      const oldToken = order.activeClaimToken;
+      const oldClaimedAt = order.claimedAt;
+      order.printStatus = 'FAILED';
+      order.lastPrinterError = 'Print outcome uncertain after agent interruption. Inspect printer before authorizing reprint.';
+      order.updatedAt = new Date().toISOString();
+      order.activeClaimToken = null;
+      order.claimedAt = null;
+      order.auditLog.push({ timestamp: order.updatedAt, actor: 'Queue Recovery',
+        action: 'LEASE_EXPIRED_REVIEW', note: order.lastPrinterError });
+      await env.DB.prepare(`UPDATE orders SET print_status = ?, active_claim_token = NULL,
+        claimed_at = NULL, updated_at = ?, order_json = ?
+        WHERE id = ? AND print_status = 'PRINTING' AND active_claim_token = ? AND claimed_at = ?`)
+        .bind(order.printStatus, order.updatedAt, JSON.stringify(order), order.id, oldToken, oldClaimedAt).run();
     }
 
     // FIFO oldest verified QUEUED order first — with D1 atomic compare-and-swap lock
@@ -1415,6 +1425,28 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
   }
 
+  const renewMatch = pathname.match(/^\/api\/agent\/jobs\/([^/]+)\/renew$/);
+  if (method === 'POST' && renewMatch) {
+    const { branch, error } = await requirePrintAgent(request, env);
+    if (error || !branch) return withCors(error!);
+    const order = await findOrderById(env.DB, decodeURIComponent(renewMatch[1]));
+    const body = await readJsonBody<{ claimToken?: string }>(request);
+    if (!order || order.branchId !== branch.id || order.paymentStatus !== 'VERIFIED' ||
+        order.printStatus !== 'PRINTING' || !order.activeClaimToken || !order.claimedAt ||
+        !safeCompareSecret(String(body?.claimToken || ''), order.activeClaimToken) ||
+        Date.now() - Date.parse(order.claimedAt) >= LEASE_TIMEOUT_MS) {
+      return withCors(jsonResponse({ error: 'Print lease unavailable; reconciliation required.' }, 409));
+    }
+    const previous = order.claimedAt;
+    order.claimedAt = new Date().toISOString();
+    const result = await env.DB.prepare(`UPDATE orders SET claimed_at = ?, order_json = ?
+      WHERE id = ? AND branch_id = ? AND payment_status = 'VERIFIED' AND print_status = 'PRINTING'
+      AND active_claim_token = ? AND claimed_at = ?`)
+      .bind(order.claimedAt, JSON.stringify(order), order.id, branch.id, order.activeClaimToken, previous).run();
+    if (result.meta?.changes !== 1) return withCors(jsonResponse({ error: 'Print lease changed.' }, 409));
+    return withCors(jsonResponse({ ok: true, claimedAt: order.claimedAt }));
+  }
+
   const agentStatusMatch = pathname.match(/^\/api\/agent\/jobs\/([^/]+)\/status$/);
   if (method === 'POST' && agentStatusMatch) {
     const { branch, error } = await requirePrintAgent(request, env);
@@ -1439,6 +1471,11 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       );
     }
 
+    if (order.printStatus !== 'PRINTING' || order.paymentStatus !== 'VERIFIED' ||
+        (body.status !== 'COMPLETED' && body.status !== 'FAILED')) {
+      return withCors(jsonResponse({ error: 'Invalid print status transition.' }, 409));
+    }
+    const previousToken = order.activeClaimToken;
     const now = new Date().toISOString();
     order.activeClaimToken = null;
     order.claimedAt = null;
@@ -1452,7 +1489,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         const printer = branch.printers.find((p) => p.modelId === doc.routedPrinterId);
         if (printer) printer.jobsCompleted += 1;
       }
-      await upsertBranch(env.DB, branch);
+
       order.auditLog.push({
         timestamp: now,
         actor: 'Windows Print Agent',
@@ -1473,7 +1510,15 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       });
     }
 
-    await saveOrder(env.DB, order);
+    const result = await env.DB.prepare(`UPDATE orders SET print_status = ?, active_claim_token = NULL,
+      claimed_at = NULL, updated_at = ?, completed_at = ?, order_json = ?
+      WHERE id = ? AND branch_id = ? AND payment_status = 'VERIFIED'
+      AND print_status = 'PRINTING' AND active_claim_token = ?`)
+      .bind(order.printStatus, now, order.completedAt, JSON.stringify(order), order.id, branch.id, previousToken).run();
+    if (result.meta?.changes !== 1) {
+      return withCors(jsonResponse({ error: 'Print claim changed; reconciliation required.' }, 409));
+    }
+    if (body.status === 'COMPLETED') await upsertBranch(env.DB, branch);
     return withCors(jsonResponse({ ok: true, printStatus: order.printStatus }));
   }
 

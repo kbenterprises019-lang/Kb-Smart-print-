@@ -14,5 +14,7 @@ migrations_dir = "migrations"
 crons = ["0 * * * *"]
 
 [vars]
+KB_LIVE_PRINTING = "false"
+KB_LIVE_BRANCH_IDS = "[]"
 APP_URL = "https://kb-smart-print-api.kbenterprises019.workers.dev"
 ALLOWED_ORIGINS = "https://kb-smart-print.pages.dev"

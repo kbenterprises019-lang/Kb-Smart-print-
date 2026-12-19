@@ -1,0 +1,51 @@
+name: Native cloud compatibility release
+on:
+  push:
+    branches: [kb-native-cloud-release]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI: 'true'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check rollout gate and unchanged database schema
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { nativeReleaseEnabled, nativeClaimAllowed } from './worker/nativeRelease.ts';
+          assert.equal(nativeReleaseEnabled('false','[]','branch-main'), false);
+          assert.equal(nativeReleaseEnabled('true','["branch-main"]','branch-main'), true);
+          assert.equal(nativeReleaseEnabled('true','["branch-main"]','branch-campus'), false);
+          assert.equal(nativeReleaseEnabled('true','["*"]','branch-main'), false);
+          assert.equal(nativeClaimAllowed(3,false), false);
+          assert.equal(nativeClaimAllowed(undefined,false), true);
+          assert.equal(nativeClaimAllowed(3,true), true);
+          JS
+          python3 - <<'PY'
+          import sqlite3,tomllib
+          from pathlib import Path
+          cfg=tomllib.loads(Path('wrangler.toml').read_text())
+          assert cfg['vars']['KB_LIVE_PRINTING']=='false'
+          assert cfg['vars']['KB_LIVE_BRANCH_IDS']=='[]'
+          assert cfg['d1_databases'][0]['database_id']=='03abcfd8-23d5-4191-b025-5a79e614db8b'
+          with sqlite3.connect(':memory:') as db:
+              for f in sorted(Path('migrations').glob('*.sql')):
+                  db.executescript(f.read_text())
+              cols={r[1] for r in db.execute('pragma table_info(orders)')}
+              assert {'id','branch_id','payment_status','print_status','active_claim_token','claimed_at','updated_at','completed_at','order_json'}.issubset(cols)
+              assert db.execute('pragma integrity_check').fetchone()[0]=='ok'
+          PY
+      - name: Install build dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Bundle existing Worker without deploying
+        run: npx --yes --package=wrangler@4.176.0 wrangler deploy --config wrangler.toml --dry-run --outdir /tmp/kb-native-cloud
