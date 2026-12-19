@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Info, Link2, Printer, RefreshCw, Search, Shield } from 'lucide-react';
 import type { AdminTab } from './components/AdminDashboard';
 import { CustomerPrintPortal } from './components/CustomerPrintPortal';
@@ -39,10 +39,17 @@ export default function App() {
   const [trackingOrderId, setTrackingOrderId] = useState<string>('');
   const [incomingShareId, setIncomingShareId] = useState<string | null>(null);
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('orders');
+  const pendingPrintUploads = useRef(false);
+  const updatePendingPrintUploads = useCallback((pending: boolean) => { pendingPrintUploads.current = pending; }, []);
+  const navigateView = (next: AppView) => {
+    if (view === 'print' && next !== 'print' && pendingPrintUploads.current &&
+        !window.confirm('Are you sure you want to leave Print Studio? Your uploaded documents and print settings will be lost.')) return false;
+    setView(next);
+    return true;
+  };
 
   const openAdminAt = (tab: AdminTab) => {
-    setAdminInitialTab(tab);
-    setView('admin');
+    if (navigateView('admin')) setAdminInitialTab(tab);
   };
 
   const applyUrlParams = useCallback((branches: PublicBootstrap['branches']) => {
@@ -202,7 +209,7 @@ export default function App() {
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
-            onClick={() => setView('print')}
+            onClick={() => navigateView('print')}
             className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
           >
             KB Smart Print
@@ -212,7 +219,7 @@ export default function App() {
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
             <button
               type="button"
-              onClick={() => setView('print')}
+              onClick={() => navigateView('print')}
               className={`transition-colors whitespace-nowrap shrink-0 py-1 ${
                 view === 'print'
                   ? 'text-slate-900 border-b-2 border-blue-600 font-semibold'
@@ -223,7 +230,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setView('track')}
+              onClick={() => navigateView('track')}
               className={`transition-colors whitespace-nowrap shrink-0 py-1 ${
                 view === 'track'
                   ? 'text-slate-900 border-b-2 border-blue-600 font-semibold'
@@ -234,7 +241,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setView('tools')}
+              onClick={() => navigateView('tools')}
               className={`transition-colors whitespace-nowrap shrink-0 py-1 ${
                 view === 'tools'
                   ? 'text-slate-900 border-b-2 border-blue-600 font-semibold'
@@ -245,7 +252,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setView('admin')}
+              onClick={() => navigateView('admin')}
               className={`transition-colors whitespace-nowrap shrink-0 py-1 ${
                 view === 'admin'
                   ? 'text-slate-900 border-b-2 border-blue-600 font-semibold'
@@ -260,7 +267,7 @@ export default function App() {
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => setView(view === 'print' ? 'track' : 'print')}
+              onClick={() => navigateView(view === 'print' ? 'track' : 'print')}
               className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
             >
               {view === 'print' ? 'Track Order' : 'Print Files'}
@@ -371,11 +378,11 @@ export default function App() {
                 paymentSettings={bootstrap.paymentSettings}
                 incomingShareId={incomingShareId}
                 onShareConsumed={() => setIncomingShareId(null)}
-                onOpenFreeTools={() => setView('tools')}
+                onPendingUploadsChange={updatePendingPrintUploads}
+                onOpenFreeTools={() => navigateView('tools')}
                 onOpenAdmin={() => openAdminAt('printers')}
                 onOrderCreatedNavigateTrack={(orderId) => {
-                  setTrackingOrderId(orderId);
-                  setView('track');
+                  if (navigateView('track')) setTrackingOrderId(orderId);
                 }}
               />
             )}
@@ -411,13 +418,13 @@ export default function App() {
             print.kbenterprisess.co.in
           </p>
           <div className="flex flex-wrap items-center gap-5">
-            <button type="button" onClick={() => setView('print')} className="hover:text-slate-900">
+            <button type="button" onClick={() => navigateView('print')} className="hover:text-slate-900">
               Print Studio
             </button>
-            <button type="button" onClick={() => setView('tools')} className="hover:text-slate-900">
+            <button type="button" onClick={() => navigateView('tools')} className="hover:text-slate-900">
               Free Tools
             </button>
-            <button type="button" onClick={() => setView('track')} className="hover:text-slate-900">
+            <button type="button" onClick={() => navigateView('track')} className="hover:text-slate-900">
               Track Order
             </button>
             <button
@@ -456,7 +463,7 @@ export default function App() {
             <button
               key={id}
               type="button"
-              onClick={() => setView(id)}
+              onClick={() => navigateView(id)}
               className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
                 active ? 'text-blue-600' : 'text-slate-500'
               }`}

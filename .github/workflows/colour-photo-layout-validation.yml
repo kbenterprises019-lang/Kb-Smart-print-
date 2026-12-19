@@ -1,7 +1,7 @@
 name: Colour photo combination validation
 on:
   push:
-    branches: [kb-colour-photo-layout-release]
+    branches: [kb-colour-combine-repair]
 permissions:
   contents: read
 jobs:
@@ -75,6 +75,7 @@ jobs:
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
           import { chromium } from 'playwright';
+          import { PDFDocument, PDFName, PDFDict } from 'pdf-lib';
           const browser=await chromium.launch({headless:true,...(fs.existsSync('/usr/bin/google-chrome')?{executablePath:'/usr/bin/google-chrome'}:{}),args:['--no-sandbox']});
           try {
             const page=await browser.newPage({viewport:{width:390,height:844}});
@@ -83,29 +84,80 @@ jobs:
             const heading=page.getByRole('heading',{name:'Combine Colour Photos',exact:true});
             await heading.waitFor();
             assert.equal(await heading.count(),1);
+            const refreshWouldWarn=()=>page.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented;});
+            assert.equal(await refreshWouldWarn(),false);
+            assert.equal(await page.getByRole('button',{name:'Combine on A4',exact:true}).getAttribute('aria-pressed'),'true');
             const inputs=page.locator('input[type=file][multiple][accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp"]');
             assert.equal(await inputs.count(),2);
-            const data=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=200;c.height=100;const ctx=c.getContext('2d');ctx.fillStyle='#2365bc';ctx.fillRect(0,0,200,100);return c.toDataURL('image/png').split(',')[1];});
-            const buffer=Buffer.from(data,'base64');
-            await inputs.nth(0).setInputFiles({name:'bw-keep.png',mimeType:'image/png',buffer});
+            const images=await page.evaluate(()=>['#f02121','#37a34a','#2365bc','#f5ad24'].map(color=>{const c=document.createElement('canvas');c.width=200;c.height=100;const ctx=c.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,200,100);return c.toDataURL('image/png').split(',')[1];}));
+            const photo=(i,name='colour-'+(i+1)+'.png')=>({name,mimeType:'image/png',buffer:Buffer.from(images[i%4],'base64')});
+            await inputs.nth(0).setInputFiles(photo(0,'bw-keep.png'));
             await page.getByRole('heading',{name:'bw-keep.png',exact:true}).waitFor();
-            await inputs.nth(1).setInputFiles(Array.from({length:4},(_,i)=>({name:'colour-'+(i+1)+'.png',mimeType:'image/png',buffer})));
-            await page.getByText('4 photos → 1 A4 sheet', {exact:false}).waitFor();
-            await page.getByRole('button',{name:'Combine selected photos'}).click();
+            assert.equal(await refreshWouldWarn(),true);
+            const cancelRemove=new Promise(resolve=>page.once('dialog',async d=>{assert.equal(d.type(),'confirm');assert.ok(d.message().includes('remove this uploaded document'));await d.dismiss();resolve();}));
+            await page.getByRole('button',{name:'Remove bw-keep.png',exact:true}).click();
+            await cancelRemove;
+            assert.equal(await page.getByRole('heading',{name:'bw-keep.png',exact:true}).count(),1);
+            // Ordinary colour upload combines automatically; later uploads join the same real A4 PDF.
+            await inputs.nth(1).setInputFiles([photo(0),photo(1)]);
+            await page.getByRole('heading',{name:'Combined-colour-2-photos-4-per-A4.pdf',exact:true}).waitFor({timeout:30000});
+            await inputs.nth(1).setInputFiles([photo(2),photo(3)]);
             const group=page.getByRole('heading',{name:'Combined-colour-4-photos-4-per-A4.pdf',exact:true});
             await group.waitFor({timeout:30000});
             assert.equal(await page.getByRole('heading',{name:'bw-keep.png',exact:true}).count(),1);
-            assert.equal(await page.getByRole('heading',{name:'colour-1.png',exact:true}).count(),0);
+            for(let i=0;i<4;i++) assert.equal(await page.getByRole('heading',{name:'colour-'+(i+1)+'.png',exact:true}).count(),0);
             const article=group.locator('xpath=ancestor::article');
             assert.ok((await article.innerText()).includes('₹8.00'));
-            await page.getByRole('button',{name:'Undo combine',exact:true}).click();
-            await page.getByRole('heading',{name:'colour-4.png',exact:true}).waitFor();
-            await page.getByLabel('Photos per A4 sheet').selectOption('2');
-            await page.getByText('4 photos → 2 A4 sheets',{exact:false}).waitFor();
-            await page.getByRole('button',{name:'Combine selected photos'}).click();
+            await article.getByLabel('Combined photos per A4 sheet').selectOption('2');
             const second=page.getByRole('heading',{name:'Combined-colour-4-photos-2-per-A4.pdf',exact:true});
             await second.waitFor({timeout:30000});
             assert.ok((await second.locator('xpath=ancestor::article').innerText()).includes('₹16.00'));
-            console.log('Colour-only combine, correct A4 pricing, unrelated B&W preserved, undo and second layout verified.');
+            await page.getByLabel('Photos per A4 sheet',{exact:true}).selectOption('4');
+            await group.waitFor({timeout:30000});
+            // Intercept the actual checkout multipart locally. Absolutely no order reaches cloud services.
+            let capturedResolve, capturedReject;
+            const captured=new Promise((resolve,reject)=>{capturedResolve=resolve;capturedReject=reject;});
+            await page.route('**/api/orders',async route=>{
+              try{
+                const req=route.request();
+                assert.equal(req.method(),'POST');
+                const body=await new Response(req.postDataBuffer(),{headers:{'content-type':req.headers()['content-type']}}).formData();
+                const meta=JSON.parse(body.get('metadata'));
+                const files=body.getAll('files');
+                assert.equal(files.length,2);
+                assert.equal(meta.items.length,2);
+                const colour=meta.items.findIndex(item=>item.settings.colorMode==='color');
+                assert.ok(colour>=0);
+                assert.equal(meta.items[colour].totalPages,1);
+                assert.equal(meta.items[colour].settings.pagesPerSheet,1);
+                assert.equal(meta.items[colour].settings.copies,1);
+                assert.equal(meta.items[colour].settings.paperSize,'A4');
+                assert.equal(files[colour].name,'Combined-colour-4-photos-4-per-A4.pdf');
+                const document=await PDFDocument.load(await files[colour].arrayBuffer());
+                assert.equal(document.getPageCount(),1);
+                const pdfpage=document.getPages()[0];
+                const size=pdfpage.getSize();
+                assert.ok(Math.abs(size.width-595.28)<0.2&&Math.abs(size.height-841.89)<0.2);
+                const xobjects=pdfpage.node.Resources().lookup(PDFName.of('XObject'),PDFDict);
+                assert.equal(xobjects.keys().length,4);
+                capturedResolve(true);
+              }catch(err){capturedReject(err);}
+              finally {await route.fulfill({status:400,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:'{"error":"Local validation only; no cloud print order created."}'});}
+            });
+            await page.getByRole('button',{name:/Create Order & Pay/}).click();
+            await Promise.race([captured,new Promise((_,reject)=>setTimeout(()=>reject(Error('No intercepted checkout')),15000))]);
+            await page.getByText('Local validation only; no cloud print order created.').waitFor();
+            await page.getByRole('button',{name:'Undo combine',exact:true}).click();
+            await page.getByRole('heading',{name:'colour-4.png',exact:true}).waitFor();
+            assert.equal(await page.getByRole('button',{name:'Print separately',exact:true}).getAttribute('aria-pressed'),'true');
+            await page.getByRole('button',{name:'Combine on A4',exact:true}).click();
+            assert.equal(await page.getByRole('button',{name:'Combine photos before payment',exact:true}).isDisabled(),true);
+            await page.getByRole('button',{name:'Combine selected photos',exact:true}).click();
+            await group.waitFor({timeout:30000});
+            await page.getByRole('button',{name:'Print separately',exact:true}).click();
+            await inputs.nth(1).setInputFiles([photo(0,'separate-one.png'),photo(1,'separate-two.png')]);
+            await page.getByRole('heading',{name:'separate-one.png',exact:true}).waitFor();
+            await page.getByRole('heading',{name:'separate-two.png',exact:true}).waitFor();
+            console.log('Automatic grouping, incremental photos, layout change, exact one-page checkout PDF with four distinct images, B&W preservation, undo, and separate mode verified. Refresh and accidental removal protection verified. No live order submitted.');
           } finally {await browser.close();}
           JS
