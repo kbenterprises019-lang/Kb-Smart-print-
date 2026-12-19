@@ -1,0 +1,111 @@
+name: Colour photo combination validation
+on:
+  push:
+    branches: [kb-colour-photo-layout-release]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CI: 'true'
+      VITE_API_BASE_URL: 'https://kb-smart-print-api.kbenterprises019.workers.dev'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install dependencies and build
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm run build
+          test -s dist/index.html
+      - name: Validate PDF composition and sheet pricing
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { PDFDocument } from 'pdf-lib';
+          import { COLOUR_PHOTO_LAYOUTS, A4_POINTS, photoCell, fitPhoto, composeColourPhotoPages } from './src/utils/combinedColourPhotos.ts';
+          import { calculateDocumentQuote } from './src/shared/pricing.ts';
+          const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7RsAAAAASUVORK5CYII=','base64');
+          const settings={paperSize:'A4',colorMode:'color',sides:'single',orientation:'portrait',detectedOrientation:'portrait',duplexEdge:'auto',copies:1,pageRange:'all',pagesPerSheet:1};
+          const pricing={a4ColorSingle:8,a4ColorDouble:16,a4BwSingle:2,a4BwDouble:2,a3ColorSingle:16,a3ColorDouble:32,a3BwSingle:4,a3BwDouble:8,bulkDiscountMinSheets:100,bulkDiscountPercent:0,currency:'INR'};
+          for(const layout of COLOUR_PHOTO_LAYOUTS){
+            const count=layout+1;
+            async function* sources(){for(let i=0;i<count;i++)yield {png};}
+            const {bytes,pageCount}=await composeColourPhotoPages(sources(),layout);
+            const doc=await PDFDocument.load(bytes);
+            assert.equal(pageCount,2);
+            assert.equal(doc.getPageCount(),2);
+            for(const page of doc.getPages()){const size=page.getSize();assert.ok(Math.abs(size.width-A4_POINTS.width)<0.1&&Math.abs(size.height-A4_POINTS.height)<0.1);}
+            for(let i=0;i<layout;i++){
+              const cell=photoCell(layout,i),fit=fitPhoto(200,100,cell);
+              assert.ok(cell.x>=0&&cell.y>=0&&cell.x+cell.width<=A4_POINTS.width&&cell.y+cell.height<=A4_POINTS.height);
+              assert.ok(Math.abs(fit.width/fit.height-2)<0.00001);
+            }
+            assert.equal(calculateDocumentQuote(pageCount,settings,pricing).lineTotal,16);
+          }
+          assert.equal(calculateDocumentQuote(1,settings,pricing).lineTotal,8);
+          console.log('All layouts: valid A4 PDF, correct page count, no stretching and unchanged sheet pricing.');
+          JS
+      - name: Verify actual customer upload controls in a disconnected local browser
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          cat > photo-ci.html <<'HTML'
+          <!doctype html><html><head><meta charset="utf-8"><title>Local colour layout check</title></head><body><div id="root"></div><script type="module" src="/src/photo-ci.tsx"></script></body></html>
+          HTML
+          cat > src/photo-ci.tsx <<'TSX'
+          import React from 'react';
+          import { createRoot } from 'react-dom/client';
+          import { CustomerPrintPortal } from './components/CustomerPrintPortal';
+          const branch={id:'local',code:'LOCAL',name:'Local',address:'',phone:'',city:'',isActive:true,agentStatus:'online',agentLastHeartbeatAt:null,agentVersion:null,printers:[],createdAt:'',hasAgentConfigured:true} as const;
+          const pricing={a4BwSingle:2,a4BwDouble:2,a4ColorSingle:8,a4ColorDouble:16,a3BwSingle:4,a3BwDouble:8,a3ColorSingle:16,a3ColorDouble:32,bulkDiscountMinSheets:100,bulkDiscountPercent:0,currency:'INR',updatedAt:'',updatedBy:''} as const;
+          const paymentSettings={upiVpa:'local@example',merchantName:'Local',bankName:'Local',providerLabel:'Local',webhookConfigured:false,providerApiConfigured:false,fileRetentionHoursAfterComplete:24,fileRetentionHoursUnpaid:24};
+          createRoot(document.getElementById('root')!).render(<CustomerPrintPortal branches={[branch as any]} selectedBranchId="local" onSelectBranch={()=>{}} pricing={pricing} promotions={[]} paymentSettings={paymentSettings} onOrderCreatedNavigateTrack={()=>{}}/>);
+          TSX
+          if ! command -v google-chrome >/dev/null; then npx playwright install chromium; fi
+          npx vite --host 127.0.0.1 --port 4173 > /tmp/kb-photo-vite.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:4173/photo-ci.html >/dev/null && break; sleep 1; done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { chromium } from 'playwright';
+          const browser=await chromium.launch({headless:true,...(fs.existsSync('/usr/bin/google-chrome')?{executablePath:'/usr/bin/google-chrome'}:{}),args:['--no-sandbox']});
+          try {
+            const page=await browser.newPage({viewport:{width:390,height:844}});
+            await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:4173/')?route.continue():route.abort());
+            await page.goto('http://127.0.0.1:4173/photo-ci.html');
+            const heading=page.getByRole('heading',{name:'Combine Colour Photos',exact:true});
+            await heading.waitFor();
+            assert.equal(await heading.count(),1);
+            const inputs=page.locator('input[type=file][multiple][accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp"]');
+            assert.equal(await inputs.count(),2);
+            const data=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=200;c.height=100;const ctx=c.getContext('2d');ctx.fillStyle='#2365bc';ctx.fillRect(0,0,200,100);return c.toDataURL('image/png').split(',')[1];});
+            const buffer=Buffer.from(data,'base64');
+            await inputs.nth(0).setInputFiles({name:'bw-keep.png',mimeType:'image/png',buffer});
+            await page.getByRole('heading',{name:'bw-keep.png',exact:true}).waitFor();
+            await inputs.nth(1).setInputFiles(Array.from({length:4},(_,i)=>({name:'colour-'+(i+1)+'.png',mimeType:'image/png',buffer})));
+            await page.getByText('4 photos → 1 A4 sheet', {exact:false}).waitFor();
+            await page.getByRole('button',{name:'Combine selected photos'}).click();
+            const group=page.getByRole('heading',{name:'Combined-colour-4-photos-4-per-A4.pdf',exact:true});
+            await group.waitFor({timeout:30000});
+            assert.equal(await page.getByRole('heading',{name:'bw-keep.png',exact:true}).count(),1);
+            assert.equal(await page.getByRole('heading',{name:'colour-1.png',exact:true}).count(),0);
+            const article=group.locator('xpath=ancestor::article');
+            assert.ok((await article.innerText()).includes('₹8.00'));
+            await page.getByRole('button',{name:'Undo combine',exact:true}).click();
+            await page.getByRole('heading',{name:'colour-4.png',exact:true}).waitFor();
+            await page.getByLabel('Photos per A4 sheet').selectOption('2');
+            await page.getByText('4 photos → 2 A4 sheets',{exact:false}).waitFor();
+            await page.getByRole('button',{name:'Combine selected photos'}).click();
+            const second=page.getByRole('heading',{name:'Combined-colour-4-photos-2-per-A4.pdf',exact:true});
+            await second.waitFor({timeout:30000});
+            assert.ok((await second.locator('xpath=ancestor::article').innerText()).includes('₹16.00'));
+            console.log('Colour-only combine, correct A4 pricing, unrelated B&W preserved, undo and second layout verified.');
+          } finally {await browser.close();}
+          JS
