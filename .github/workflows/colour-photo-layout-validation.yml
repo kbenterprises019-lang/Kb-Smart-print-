@@ -100,7 +100,7 @@ jobs:
             assert.equal(await page.getByRole('heading',{name:'bw-keep.png',exact:true}).count(),1);
             // Ordinary colour upload combines automatically; later uploads join the same real A4 PDF.
             await inputs.nth(1).setInputFiles([photo(0),photo(1)]);
-            await page.getByRole('heading',{name:'Combined-colour-2-photos-4-per-A4.pdf',exact:true}).waitFor({timeout:30000});
+            await page.getByRole('heading',{name:'Combined-colour-2-photos-2-per-A4.pdf',exact:true}).waitFor({timeout:30000});
             await inputs.nth(1).setInputFiles([photo(2),photo(3)]);
             const group=page.getByRole('heading',{name:'Combined-colour-4-photos-4-per-A4.pdf',exact:true});
             await group.waitFor({timeout:30000});
@@ -112,7 +112,7 @@ jobs:
             const second=page.getByRole('heading',{name:'Combined-colour-4-photos-2-per-A4.pdf',exact:true});
             await second.waitFor({timeout:30000});
             assert.ok((await second.locator('xpath=ancestor::article').innerText()).includes('₹16.00'));
-            await page.getByLabel('Photos per A4 sheet',{exact:true}).selectOption('4');
+            await page.getByLabel('Photos per A4 sheet',{exact:true}).selectOption('auto');
             await group.waitFor({timeout:30000});
             // Intercept the actual checkout multipart locally. Absolutely no order reaches cloud services.
             let capturedResolve, capturedReject;

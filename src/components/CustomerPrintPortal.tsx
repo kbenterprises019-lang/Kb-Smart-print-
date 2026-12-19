@@ -112,7 +112,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   const bwFileInputRef = useRef<HTMLInputElement | null>(null);
   const colorFileInputRef = useRef<HTMLInputElement | null>(null);
   const [docs, setDocs] = useState<QueuedLocalDoc[]>([]);
-  const [colourPhotoLayout, setColourPhotoLayout] = useState<ColourPhotoLayout>(4);
+  const [colourPhotoLayout, setColourPhotoLayout] = useState<ColourPhotoLayout | 'auto'>('auto');
   const [colourPhotoMode, setColourPhotoMode] = useState<'combine' | 'separate'>('combine');
   const [excludedColourPhotoIds, setExcludedColourPhotoIds] = useState<Set<string>>(new Set());
   const [combiningPhotos, setCombiningPhotos] = useState(false);
@@ -264,7 +264,9 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   const pendingGroupOriginals = colourPhotoMode === 'combine' && automaticColourGroup && chosenColourPhotos.length
     ? automaticColourGroup.combinedPhotos!.originals : [];
   const pendingColourCount = chosenColourPhotos.length + pendingGroupOriginals.length;
-  const colourPhotoSheets = Math.ceil(pendingColourCount / colourPhotoLayout);
+  const resolveColourLayout = (count: number, selected: ColourPhotoLayout | 'auto' = colourPhotoLayout): ColourPhotoLayout =>
+    selected === 'auto' ? COLOUR_PHOTO_LAYOUTS.find(n => n >= count) || 16 : selected;
+  const colourPhotoSheets = Math.ceil(pendingColourCount / resolveColourLayout(pendingColourCount));
   const colourCombinationPending = colourPhotoMode === 'combine' && chosenColourPhotos.length > 0 && pendingColourCount >= 2;
   const colourGroupSettings: PrintDocumentSettings = {
     paperSize: 'A4', colorMode: 'color', sides: 'single', orientation: 'portrait',
@@ -371,7 +373,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           combiningRef.current = true;
           setCombiningPhotos(true);
           try {
-            const grouped = await prepareColourGroup(originals, colourPhotoLayout, true, existing);
+            const grouped = await prepareColourGroup(originals, resolveColourLayout(originals.length), true, existing);
             const selected = [...oldPhotos, ...newPhotos, ...(existing ? [existing] : [])];
             setDocs(prev => {
               if (!oldPhotos.every(doc => prev.includes(doc)) || (existing && !prev.includes(existing)))
@@ -403,7 +405,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     const selected = [...chosenColourPhotos, ...(existing ? [existing] : [])];
     const originals = [...(existing?.combinedPhotos?.originals || []), ...chosenColourPhotos];
     try {
-      const grouped = await prepareColourGroup(originals, colourPhotoLayout, colourPhotoMode === 'combine', existing);
+      const grouped = await prepareColourGroup(originals, resolveColourLayout(originals.length), colourPhotoMode === 'combine', existing);
       setDocs(prev => selected.every(doc => prev.includes(doc)) ? replaceColourSelection(prev, selected, grouped) : prev);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Could not combine photos. Your originals are unchanged.');
@@ -413,7 +415,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     }
   };
 
-  const relayoutColourGroup = async (group: QueuedLocalDoc, layout: ColourPhotoLayout) => {
+  const relayoutColourGroup = async (group: QueuedLocalDoc, layout: ColourPhotoLayout, syncGlobal = true) => {
     if (!group.combinedPhotos || group.combinedPhotos.layout === layout || combiningRef.current || inspectingRef.current || submittingOrder) return;
     combiningRef.current = true;
     setCombiningPhotos(true);
@@ -421,7 +423,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     try {
       const updated = await prepareColourGroup(group.combinedPhotos.originals, layout, group.combinedPhotos.automatic, group);
       setDocs(prev => prev.map(doc => doc === group ? updated : doc));
-      if (group.combinedPhotos.automatic) setColourPhotoLayout(layout);
+      if (group.combinedPhotos.automatic && syncGlobal) setColourPhotoLayout(layout);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Could not change the combined layout.');
     } finally {
@@ -1310,21 +1312,22 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                         </div>
                         <label className="block text-xs font-semibold text-slate-700">
                           Photos per A4 sheet
-                          <select value={colourPhotoLayout}
+                          <select aria-label="Photos per A4 sheet" value={colourPhotoLayout}
                             disabled={combiningPhotos || !!inspectingSection || submittingOrder}
                             onChange={e => {
-                              const layout = Number(e.target.value) as ColourPhotoLayout;
+                              const selected = e.target.value === 'auto' ? 'auto' : Number(e.target.value) as ColourPhotoLayout;
+                              setColourPhotoLayout(selected);
                               if (colourPhotoMode === 'combine' && automaticColourGroup && !colourCombinationPending)
-                                void relayoutColourGroup(automaticColourGroup, layout);
-                              else setColourPhotoLayout(layout);
+                                void relayoutColourGroup(automaticColourGroup, resolveColourLayout(automaticColourGroup.combinedPhotos!.originals.length, selected), false);
                             }}
                             className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-2 py-2 text-xs min-h-[40px]">
+                            <option value="auto">Auto-fit up to 16 on A4</option>
                             {COLOUR_PHOTO_LAYOUTS.map(n => <option key={n} value={n}>{n}-in-1</option>)}
                           </select>
                         </label>
                         <p className="text-xs text-slate-600">
                           {colourPhotoMode === 'combine'
-                            ? 'Choose photos using Upload Colour. Multiple JPG, PNG or WebP photos automatically become one A4 PDF. Adding more photos joins the automatic group (up to 20 photos).'
+                            ? 'Choose photos using Upload Colour. Multiple JPG, PNG or WebP photos automatically become one A4 PDF. Auto-fit keeps up to 16 photos on one sheet; adding photos joins the group (up to 20).'
                             : 'New photos will upload as separate print documents. You can still select photos below and combine them.'}
                         </p>
                         {eligibleColourPhotos.length > 0 && pendingColourCount >= 2 && (
@@ -1627,7 +1630,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                               <div>
                                 <label className="block text-xs font-semibold text-slate-700">
                                   Combined photos per A4 sheet
-                                  <select value={item.combinedPhotos.layout}
+                                  <select aria-label="Combined photos per A4 sheet" value={item.combinedPhotos.layout}
                                     disabled={combiningPhotos || !!inspectingSection || submittingOrder}
                                     onChange={e => void relayoutColourGroup(item, Number(e.target.value) as ColourPhotoLayout)}
                                     className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs min-h-[40px]">
