@@ -70,6 +70,7 @@ import {
 } from './driveStorage.ts';
 import type { SessionPayload, WorkerEnv, WorkerExecutionContext } from './types.ts';
 import { nativeReleaseEnabled, nativeClaimAllowed } from './nativeRelease.ts';
+import { pcInstallerStatus, verifiedInstaller } from './pcInstaller.ts';
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per document
 const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB chunks, aligned to Google Drive's 256 KiB requirement
@@ -2065,6 +2066,22 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     await upsertBranch(env.DB, branch);
     await createBackupSnapshot(env.DB, env, 'branch_created');
     return withCors(jsonResponse({ branch }, 201));
+  }
+
+  // Single Windows installer — owner authentication, exact signed bytes, separate
+  // explicit release approval. Do not expose any binary or activation key publicly.
+  if (method === 'GET' && (pathname === '/api/admin/pc-installer' || pathname === '/api/admin/pc-installer/download')) {
+    const { admin, error } = await requireAdmin(request, env, ['owner']);
+    if (error || !admin) return withCors(error!);
+    const status = await pcInstallerStatus(env.KB_PC_INSTALLER_APPROVED);
+    const headers = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
+    if (pathname.endsWith('/download')) {
+      if (!status.available) return withCors(new Response(JSON.stringify({ error: 'The signed Windows installer has not been approved for release.' }), { status: 409, headers: { ...headers, 'Content-Type': 'application/json' } }));
+      const bytes = await verifiedInstaller();
+      if (!bytes) return withCors(new Response(JSON.stringify({ error: 'Installer integrity verification failed.' }), { status: 503, headers: { ...headers, 'Content-Type': 'application/json' } }));
+      return withCors(new Response(bytes.buffer as ArrayBuffer, { status: 200, headers: { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="KB-Smart-Print-Setup.exe"' } }));
+    }
+    return withCors(new Response(JSON.stringify(status), { headers: { ...headers, 'Content-Type': 'application/json' } }));
   }
 
   const branchZipMatch = pathname.match(/^\/api\/admin\/branches\/([^/]+)\/agent-zip$/);

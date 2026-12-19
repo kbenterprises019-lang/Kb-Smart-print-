@@ -1,0 +1,41 @@
+name: Verify protected Windows installer service
+on:
+  push:
+    branches: [kb-admin-pc-cloud]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI: 'true'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Check locked release and signed payload integrity gate
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { pcInstallerStatus, verifiedInstaller } from './worker/pcInstaller.ts';
+          import { nativeReleaseEnabled, nativeClaimAllowed } from './worker/nativeRelease.ts';
+          assert.equal(await verifiedInstaller(),null);
+          assert.equal((await pcInstallerStatus('true')).available,false);
+          assert.equal((await pcInstallerStatus('false')).available,false);
+          assert.equal(nativeReleaseEnabled('false','[]','branch-main'),false);
+          assert.equal(nativeClaimAllowed(3,false),false);
+          JS
+      - run: npx --yes --package=wrangler@4.176.0 wrangler deploy --config wrangler.toml --dry-run --outdir /tmp/kb-pc-worker
+      - name: Package private-payload-ready Worker
+        uses: actions/upload-artifact@v4
+        with:
+          name: kb-pc-worker-bundle
+          path: /tmp/kb-pc-worker/index.js
+          if-no-files-found: error
+          retention-days: 1
