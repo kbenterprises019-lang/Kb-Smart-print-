@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Building2,
@@ -93,6 +93,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   } | null>(null);
   const [actionInput1, setActionInput1] = useState('');
   const [actionInput2, setActionInput2] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const orderActionInFlight = useRef(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  useEffect(() => { setActionError(null); }, [actionOrder]);
 
   useEffect(() => {
     fetch(apiUrl('/api/auth/status'))
@@ -135,12 +139,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [token, loadOverview]);
 
   useEffect(() => {
-    if (!token || activeTab !== 'printers') return;
+    if (!token || (activeTab !== 'printers' && activeTab !== 'orders') || actionOrder) return;
     const timer = window.setInterval(() => {
-      loadOverview();
+      if (document.visibilityState === 'visible') loadOverview();
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, [token, activeTab, loadOverview]);
+  }, [token, activeTab, actionOrder, loadOverview]);
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,15 +201,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleOrderActionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!actionOrder || !token) return;
+    if (!actionOrder || !token || orderActionInFlight.current) return;
     const { order, mode } = actionOrder;
+    orderActionInFlight.current = true;
+    setActionBusy(true);
+    setActionError(null);
 
     try {
       let endpoint = '';
       let body: Record<string, string> = {};
       if (mode === 'verify') {
+        const bankUtr = actionInput1.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        if (bankUtr.length < 8 || bankUtr.length > 36) throw new Error('Enter the matching bank UTR/RRN (8–36 letters or digits).');
+        // Refresh the authoritative order list before manual release; never
+        // treat an amount or customer-supplied reference as a bank confirmation.
+        const latestRes = await fetch(apiUrl('/api/admin/overview'), { headers: { Authorization: `Bearer ${token}` } });
+        const latest = await safeReadJson<OverviewData & { error?: string }>(latestRes);
+        if (!latestRes.ok || !Array.isArray(latest.orders)) throw new Error(latest.error || 'Unable to refresh payment records.');
+        const current = latest.orders.find((item) => item.id === order.id);
+        if (!current || !['AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'].includes(current.paymentStatus) || current.totalAmount !== order.totalAmount) {
+          setOverview(latest);
+          throw new Error('Order or payment status changed. Close this window and review it again.');
+        }
+        const reused = latest.orders.find((item) => item.id !== order.id && (item.payment.verifiedBankUtr || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === bankUtr);
+        if (reused) throw new Error(`This UTR was already used for order ${reused.id}. Do not release a second order for the same payment.`);
         endpoint = `/api/admin/orders/${encodeURIComponent(order.id)}/verify-payment`;
-        body = { bankUtr: actionInput1 };
+        body = { bankUtr };
       } else if (mode === 'reprint') {
         endpoint = `/api/admin/orders/${encodeURIComponent(order.id)}/reprint`;
         body = { reason: actionInput1 };
@@ -228,9 +249,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setActionInput1('');
       setActionInput2('');
       await loadOverview();
-      notify(`Order ${order.id} updated successfully.`);
+      notify(mode === 'verify' ? `Payment confirmed for ${order.id}. Order released to the print queue.` : `Order ${order.id} updated successfully.`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Order action failed.', true);
+      const message = err instanceof Error ? err.message : 'Order action failed.';
+      setActionError(message);
+      notify(message, true);
+    } finally {
+      orderActionInFlight.current = false;
+      setActionBusy(false);
     }
   };
 
@@ -262,15 +288,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const q = orderSearch.trim().toLowerCase();
     return overview.orders.filter((o) => {
       if (branchFilter !== 'all' && o.branchId !== branchFilter) return false;
-      if (statusFilter !== 'all' && o.printStatus !== statusFilter && o.paymentStatus !== statusFilter) {
+      if (statusFilter === 'pending-payment') {
+        if (!['AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'].includes(o.paymentStatus)) return false;
+      } else if (statusFilter !== 'all' && o.printStatus !== statusFilter && o.paymentStatus !== statusFilter) {
         return false;
       }
       if (q) {
+        const amount = q.replace(/^₹\s*/, '');
+        const exactAmount = /^\d+(?:\.\d{1,2})?$/.test(amount) && Math.round(Number(amount) * 100) === Math.round(o.totalAmount * 100);
         return (
-          o.id.toLowerCase().includes(q) ||
+          exactAmount || o.id.toLowerCase().includes(q) ||
           o.customerName.toLowerCase().includes(q) ||
           o.customerPhone.toLowerCase().includes(q) ||
-          (o.payment.customerSubmittedUtr || '').toLowerCase().includes(q)
+          (o.payment.customerSubmittedUtr || '').toLowerCase().includes(q) ||
+          (o.payment.verifiedBankUtr || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -556,12 +587,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* ORDERS & PRINT QUEUE TAB */}
           {activeTab === 'orders' && overview && (
             <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">SoundPod payment confirmation</p>
+                  <p className="mt-1 text-xs text-slate-600">Hear the payment amount, find the order, match the successful transaction and UTR, then confirm to release printing. Orders refresh every 10 seconds.</p>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <button type="button" onClick={() => { setStatusFilter('pending-payment'); setOrderSearch(''); }} className="rounded-lg bg-blue-600 px-3 py-2 text-xs text-white font-semibold hover:bg-blue-700">Pending payments ({reportMetrics.pendingVerify})</button>
+                  <a href="https://pay.google.com/g4b/signup" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Google Pay transactions</a>
+                </div>
+              </div>
               <div className="flex flex-wrap gap-3">
                 <input
                   type="text"
                   value={orderSearch}
                   onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Search Order ID, name, phone, or UTR…"
+                  placeholder="Search amount (e.g. 25.00), Order ID or UTR…"
                   className="flex-1 min-w-[200px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs"
                 />
                 <select
@@ -582,6 +623,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
                 >
                   <option value="all">All Statuses</option>
+                  <option value="pending-payment">All pending payments</option>
                   <option value="AWAITING_PAYMENT">Awaiting Payment</option>
                   <option value="SUBMITTED_PENDING_VERIFICATION">UTR Submitted (Verify)</option>
                   <option value="QUEUED">Queued for Print</option>
@@ -672,8 +714,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                       {/* Admin Action Controls */}
                       <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {order.paymentStatus !== 'VERIFIED' &&
-                          order.paymentStatus !== 'REFUNDED' &&
+                        {['AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'].includes(order.paymentStatus) &&
                           (adminUser.role === 'owner' || adminUser.role === 'manager') && (
                             <button
                               type="button"
@@ -684,7 +725,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              Verify Bank Payment &amp; Release Print
+                              Confirm {formatINR(order.totalAmount)} &amp; Release Print
                             </button>
                           )}
 
@@ -843,11 +884,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4">
           <form
             onSubmit={handleOrderActionSubmit}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4"
+            className="w-full max-w-md max-h-[calc(100dvh_-_2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4"
           >
             <h3 className="text-base font-bold text-slate-900">
               {actionOrder.mode === 'verify'
-                ? `Verify Bank Settlement — ${actionOrder.order.id}`
+                ? `Confirm payment — ${actionOrder.order.id}`
                 : actionOrder.mode === 'reprint'
                   ? `Authorize Controlled Reprint — ${actionOrder.order.id}`
                   : `Issue Refund — ${actionOrder.order.id}`}
@@ -855,19 +896,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {actionOrder.mode === 'verify' && (
               <>
-                <p className="text-xs text-slate-600">
-                  Confirm you have received{' '}
-                  <strong className="font-mono">{formatINR(actionOrder.order.totalAmount)}</strong>{' '}
-                  in your Kotak Bank / Google Pay Business account before entering the verified bank
-                  UTR below.
-                </p>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                  <p className="text-xs text-emerald-800">Amount to match with SoundPod and actual transaction</p>
+                  <p className="mt-1 text-3xl font-mono font-bold text-slate-900">{formatINR(actionOrder.order.totalAmount)}</p>
+                  <p className="mt-1 text-xs text-slate-600">{actionOrder.order.branchName}</p>
+                </div>
+                <p className="text-xs text-slate-600">Use <a href="https://pay.google.com/g4b/signup" target="_blank" rel="noopener noreferrer" className="font-semibold text-blue-700 underline">Google Pay transactions on this PC</a> or your Kotak account to match the successful incoming payment. A sound announcement alone does not identify an order; do not reuse a transaction.</p>
+                <label className="block text-xs font-semibold text-slate-700" htmlFor="confirmed-bank-utr">Verified bank UTR / RRN</label>
+                {actionOrder.order.payment.customerSubmittedUtr && <p className="text-xs text-amber-800">Customer reference: {actionOrder.order.payment.customerSubmittedUtr}. Check that this matches the actual received payment.</p>}
                 <input
+                  id="confirmed-bank-utr"
                   type="text"
                   required
                   minLength={8}
+                  maxLength={36}
+                  disabled={actionBusy}
                   value={actionInput1}
                   onChange={(e) => setActionInput1(e.target.value)}
-                  placeholder="Verified Bank UTR / RRN"
+                  placeholder="Matching bank UTR / RRN"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-mono"
                 />
               </>
@@ -914,9 +960,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </>
             )}
 
+            {actionError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{actionError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={actionBusy}
                 onClick={() => setActionOrder(null)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
               >
@@ -924,9 +972,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                disabled={actionBusy}
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Confirm
+                {actionBusy ? 'Processing…' : actionOrder.mode === 'verify' ? 'Confirm verified payment & print' : 'Confirm'}
               </button>
             </div>
           </form>

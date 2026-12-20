@@ -910,7 +910,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
       {!automaticPaymentConfigured && (
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-900 flex items-start gap-3">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
-          <p><strong>Automatic UPI verification is not connected.</strong> You can prepare an order, but please confirm payment with the shop before transferring money. A UTR submission alone does not confirm payment or start printing.</p>
+          <p><strong>Shop-confirmed UPI payment.</strong> Scan and pay once, then submit the transaction reference (UTR). Shop staff will confirm the received payment before releasing your order for printing.</p>
         </div>
       )}
 
@@ -940,7 +940,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           </header>
           {(!automaticPaymentConfigured || branches.find((branch) => branch.id === createdOrder.branchId)?.agentStatus === 'offline') && (
             <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-              {!automaticPaymentConfigured && 'Automatic payment verification is not connected. Confirm with the shop before paying. '}
+              {!automaticPaymentConfigured && 'Shop staff will verify your received UPI payment. After paying once, submit your UTR below. '}
               {branches.find((branch) => branch.id === createdOrder.branchId)?.agentStatus === 'offline' && 'Shop PC is offline. Confirm pickup timing before paying. '}
               If you already paid, do not pay again.
             </p>
@@ -1011,7 +1011,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                   <span>Verified Payment Release Policy</span>
                 </div>
                 <p>
-                  Jobs are never released based solely on screenshots or unverified claims. Submit your UTR after paying once. {automaticPaymentConfigured ? 'We will wait for verified settlement from the payment provider.' : 'Automatic verification is unavailable; the shop must confirm receipt in its bank account.'} Do not pay again while verification is pending.
+                  Jobs are never released based solely on screenshots or unverified claims. Submit your UTR after paying once. {automaticPaymentConfigured ? 'We will wait for verified settlement from the payment provider.' : 'The shop checks your received payment and releases the order for printing.'} Do not pay again while verification is pending.
                 </p>
               </div>
 
