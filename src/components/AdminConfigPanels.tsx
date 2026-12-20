@@ -501,9 +501,16 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
           </div>
           {isOwner && (
             <div role="status" className={`rounded-xl border p-3 text-sm ${installerStatus?.available ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
-              <p className="font-semibold">{installerStatus?.available ? 'Installer approved for download' : installerStatus?.prepared ? 'Private signed installer prepared — security approval pending' : 'Installer availability'}</p>
+              <p className="font-semibold">{installerStatus?.available ? 'Installer approved for download' : installerStatus?.prepared ? 'Private signed installer — publisher approval pending' : 'Installer availability'}</p>
               <p className="mt-1 text-xs">{installerStatus?.message || 'Checking the verified installer release…'}</p>
-              {installerStatus?.prepared && !installerStatus?.available && <p className="mt-2 text-xs font-medium">The download stays locked until publisher/security approval is confirmed. Do not disable antivirus or install an untrusted publisher certificate.</p>}
+              {installerStatus?.prepared && installerStatus.sha256?.toLowerCase() === '09f267f7c582948ebacb14af0f0a5c334194f77d1538aec302293370eda7fa76' && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-slate-800">
+                  <p className="font-semibold text-sm text-emerald-700">Kaspersky scan completed — Clean</p>
+                  <p className="mt-1 text-xs">20 December 2026 · 0 malware and adware detections · 0 high, 1 medium and 2 low behavioral flags. This is an antivirus result for this exact installer, not a Windows publisher certificate or a guarantee of future security warnings.</p>
+                  <a href="https://opentip.kaspersky.com/09F267F7C582948EBACB14AF0F0A5C334194F77D1538AEC302293370EDA7FA76/?tab=upload" target="_blank" rel="noopener noreferrer" className="inline-block mt-2 text-xs font-semibold text-blue-700 underline">View official security report</a>
+                </div>
+              )}
+              {installerStatus?.prepared && !installerStatus?.available && <p className="mt-2 text-xs font-medium">The installer is privately signed. Windows publisher trust and release authorization remain pending. Do not disable antivirus or install an untrusted publisher certificate.</p>}
               {installerStatus?.available && <p className="mt-1 text-xs">The download is checked against its approved SHA-256 fingerprint. No ZIP or separate setup script. Only run it on your authorized shop PC.</p>}
             </div>
           )}

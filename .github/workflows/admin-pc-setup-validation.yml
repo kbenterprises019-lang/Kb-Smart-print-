@@ -1,7 +1,7 @@
 name: Admin PC setup validation
 on:
   push:
-    branches: [kb-admin-pc-setup, kb-activation-ready]
+    branches: [kb-admin-pc-setup, kb-activation-ready, kb-security-review]
 permissions:
   contents: read
 jobs:
@@ -33,6 +33,8 @@ jobs:
           assert(admin.includes("'/api/admin/pc-installer/download'"));
           assert(admin.includes('!isOwner || !installerStatus?.available'));
           assert(admin.includes("crypto.subtle.digest('SHA-256', bytes)"));
+          assert(admin.includes('Kaspersky scan completed — Clean'));
+          assert(admin.includes("installerStatus.sha256?.toLowerCase() === '09f267f7c582948ebacb14af0f0a5c334194f77d1538aec302293370eda7fa76'"));
           assert(admin.includes('Copy activation key'));
           assert(admin.includes('revealedActivation === branch.id'));
           assert(admin.includes('!isOwner || !value'));
