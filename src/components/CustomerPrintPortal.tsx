@@ -19,6 +19,7 @@ import {
   Trash2,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { calculateDocumentQuote, calculateOrderTotals, formatINR } from '../shared/pricing';
@@ -139,6 +140,8 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
 
   // Created order payment panel
   const [createdOrder, setCreatedOrder] = useState<PrintOrder | null>(null);
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+  const paymentDialogRef = useRef<HTMLDialogElement | null>(null);
   const [createdUpiUri, setCreatedUpiUri] = useState<string>('');
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
   const [utrInput, setUtrInput] = useState('');
@@ -165,11 +168,23 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   );
 
   useEffect(() => {
-    if (!createdUpiUri) return;
-    QRCode.toDataURL(createdUpiUri, { width: 260, margin: 1 })
-      .then(setUpiQrDataUrl)
-      .catch(() => setUpiQrDataUrl(''));
+    let active = true;
+    setUpiQrDataUrl('');
+    if (createdUpiUri.startsWith('upi://pay?')) {
+      // Use the server-provided payee, amount and order reference, never arbitrary local values.
+      QRCode.toDataURL(createdUpiUri, { width: 320, margin: 4, errorCorrectionLevel: 'M' })
+        .then((url) => { if (active) setUpiQrDataUrl(url); })
+        .catch(() => { if (active) setUpiQrDataUrl(''); });
+    }
+    return () => { active = false; };
   }, [createdUpiUri]);
+
+  useEffect(() => {
+    const dialog = paymentDialogRef.current;
+    if (!dialog) return;
+    if (paymentDialogOpen && !dialog.open) dialog.showModal();
+    if (!paymentDialogOpen && dialog.open) dialog.close();
+  }, [paymentDialogOpen, createdOrder]);
 
   // Automatically pick up files shared directly from WhatsApp / Android Share Sheet
   useEffect(() => {
@@ -696,8 +711,10 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         throw new Error(data.error || 'Could not create print order.');
       }
 
+      setUpiQrDataUrl('');
       setCreatedOrder(data.order);
       setCreatedUpiUri(data.upiUri || '');
+      setPaymentDialogOpen(true);
       setUtrInput('');
       setUtrMessage(null);
       setUtrError(null);
@@ -897,10 +914,38 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         </div>
       )}
 
-      {/* Created Order Verified UPI Payment Section */}
+      {/* Keep payment accessible after closing the overlay without creating another order. */}
+      {createdOrder && !paymentDialogOpen && (
+        <section className="rounded-2xl border border-blue-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="font-semibold text-slate-900">Order {createdOrder.id}</p>
+            <p className="text-sm text-slate-600">Payment status and order details</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setPaymentDialogOpen(true)} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">
+              <QrCode className="w-4 h-4" /> Open Scan &amp; Pay
+            </button>
+            <button type="button" onClick={() => onOrderCreatedNavigateTrack(createdOrder.id)} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700">Track Order</button>
+          </div>
+        </section>
+      )}
       {createdOrder && (
-        <section className="rounded-2xl border border-blue-200 bg-white p-6 sm:p-8 shadow-xs">
-          <div className="flex flex-col lg:flex-row gap-8 justify-between">
+        <dialog ref={paymentDialogRef} aria-labelledby="payment-dialog-title"
+          onCancel={(event) => { event.preventDefault(); setPaymentDialogOpen(false); }}
+          onClose={() => setPaymentDialogOpen(false)}
+          className="fixed inset-0 m-auto w-[calc(100%_-_2rem)] max-w-4xl max-h-[calc(100dvh_-_2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 sm:p-7 text-slate-900 shadow-xl backdrop:bg-slate-950/60">
+          <header className="flex items-center justify-between gap-4 pb-4 mb-4 border-b border-slate-200">
+            <h2 id="payment-dialog-title" className="flex items-center gap-2 text-xl font-bold"><QrCode className="w-5 h-5 text-blue-600" /> Scan &amp; Pay</h2>
+            <button type="button" aria-label="Close payment popup" onClick={() => setPaymentDialogOpen(false)} className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100"><X className="w-5 h-5" /></button>
+          </header>
+          {(!automaticPaymentConfigured || branches.find((branch) => branch.id === createdOrder.branchId)?.agentStatus === 'offline') && (
+            <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              {!automaticPaymentConfigured && 'Automatic payment verification is not connected. Confirm with the shop before paying. '}
+              {branches.find((branch) => branch.id === createdOrder.branchId)?.agentStatus === 'offline' && 'Shop PC is offline. Confirm pickup timing before paying. '}
+              If you already paid, do not pay again.
+            </p>
+          )}
+          <div className="flex flex-col lg:flex-row gap-5 justify-between">
             <div className="space-y-4 max-w-xl">
               <div className="flex items-center gap-2 text-emerald-700 text-sm font-semibold">
                 <CheckCircle2 className="w-5 h-5" />
@@ -1006,7 +1051,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCreatedOrder(null)}
+                  onClick={() => { setPaymentDialogOpen(false); setCreatedOrder(null); setCreatedUpiUri(''); setUpiQrDataUrl(''); }}
                   className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
                 >
                   Start Another Print Order
@@ -1015,31 +1060,32 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             </div>
 
             {/* Scannable UPI QR */}
-            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-6 lg:w-72 shrink-0">
-              <p className="text-xs font-semibold text-slate-700">Scan &amp; Pay with Any UPI App</p>
+            <div className="order-first lg:order-last flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5 lg:w-80 shrink-0">
+              <p className="text-sm font-semibold text-slate-700">Scan with any UPI app</p>
+              <p className="mt-1 font-mono font-bold text-3xl text-slate-900 tabular-nums">{formatINR(createdOrder.totalAmount)}</p>
               {upiQrDataUrl ? (
                 <img
                   src={upiQrDataUrl}
-                  alt="UPI Payment QR Code"
-                  className="mt-3 w-52 h-52 rounded-xl border border-slate-200 bg-white p-2"
+                  alt="Scan this UPI payment QR code with another device"
+                  className="mt-3 w-full max-w-[260px] aspect-square rounded-xl border border-slate-200 bg-white"
                 />
               ) : (
-                <div className="mt-3 w-52 h-52 rounded-xl border border-slate-200 bg-white flex items-center justify-center text-xs text-slate-400">
-                  Generating QR…
+                <div className="mt-3 w-full max-w-[260px] aspect-square rounded-xl border border-slate-200 bg-white flex items-center justify-center p-4 text-sm text-center text-slate-500">
+                  {createdUpiUri.startsWith('upi://pay?') ? 'Preparing QR… If unavailable, use the UPI ID or app link.' : 'Payment QR unavailable. Contact the shop before paying.'}
                 </div>
               )}
               <p className="mt-3 text-center text-xs text-slate-500">
                 Order Ref: <span className="font-mono text-slate-800">{createdOrder.id}</span>
               </p>
-              <a
-                href={createdUpiUri}
-                className="mt-3 w-full text-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 sm:hidden"
-              >
-                Open UPI App on Mobile
-              </a>
+              {createdUpiUri.startsWith('upi://pay?') && (
+                <a href={createdUpiUri} className="mt-3 inline-flex items-center justify-center gap-2 w-full rounded-lg bg-blue-600 px-3 py-3 text-sm font-semibold text-white hover:bg-blue-700">
+                  <Smartphone className="w-4 h-4" /> Pay using UPI app
+                </a>
+              )}
+              <p className="mt-2 text-center text-xs text-slate-500">On a phone, open your UPI app directly. On a computer, scan the QR with your phone. Pay only once.</p>
             </div>
           </div>
-        </section>
+        </dialog>
       )}
 
       {/* Main Smart Print Workspace: Side-by-Side Black & White and Colour Sections */}
