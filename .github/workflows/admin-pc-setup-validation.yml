@@ -1,7 +1,7 @@
 name: Admin PC setup validation
 on:
   push:
-    branches: [kb-admin-pc-setup]
+    branches: [kb-admin-pc-setup, kb-activation-ready]
 permissions:
   contents: read
 jobs:
@@ -33,6 +33,9 @@ jobs:
           assert(admin.includes("'/api/admin/pc-installer/download'"));
           assert(admin.includes('!isOwner || !installerStatus?.available'));
           assert(admin.includes("crypto.subtle.digest('SHA-256', bytes)"));
+          assert(admin.includes('Copy activation key'));
+          assert(admin.includes('revealedActivation === branch.id'));
+          assert(admin.includes('!isOwner || !value'));
           assert(!customer.includes('onOpenAdmin'));
           assert(!app.includes('PC &amp; Printer Setup'));
           assert(customer.includes('Are you sure you want to remove'));

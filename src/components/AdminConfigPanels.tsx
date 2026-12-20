@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  Copy,
   DatabaseBackup,
   Download,
   IndianRupee,
@@ -132,6 +133,13 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
   const [downloadingInstaller, setDownloadingInstaller] = useState(false);
   const [installerStatus, setInstallerStatus] = useState<{ available: boolean; prepared: boolean; message: string; sha256?: string; version?: string } | null>(null);
   const [checkingConn, setCheckingConn] = useState(false);
+  const [revealedActivation, setRevealedActivation] = useState<string | null>(null);
+  useEffect(() => { setRevealedActivation(null); }, [activeSection, role, token]);
+  const copyActivation = async (label: string, value?: string) => {
+    if (!isOwner || !value) return;
+    try { await navigator.clipboard.writeText(value); onNotify(`${label} copied. Paste it only into the KB Smart Print setup on your shop PC.`); }
+    catch { onNotify('Clipboard unavailable. Reveal the activation details and copy the value manually.', true); }
+  };
 
   useEffect(() => {
     const next: Record<string, { canonQueueName: string; epsonQueueName: string }> = {};
@@ -220,7 +228,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2, '0')).join('');
       if (digest !== installerStatus.sha256.toLowerCase()) throw new Error('Installer integrity check failed. Nothing was downloaded.');
       triggerBlobDownload(new Blob([bytes], { type: 'application/octet-stream' }), 'KB-Smart-Print-Setup.exe');
-      onNotify('Installer downloaded. Open it on your shop PC and follow any Windows publisher prompts.');
+      onNotify('Installer downloaded and its fingerprint verified. Open it on your authorized shop PC only after confirming the publisher is trusted.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Download failed.', true);
     } finally {
@@ -476,8 +484,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 detects installed Canon and Epson queues, and starts KB Smart Print when you sign in to Windows.
               </p>
               <p className="text-xs text-slate-500">
-                Previously saved compatible branch settings are reused. A new PC without saved settings may need
-                branch activation. Windows publisher approval is required if prompted.
+                Compatible saved branch settings are reused. For a new PC, use the private activation controls below once. Customers do not install the Windows agent.
               </p>
             </div>
             {isOwner ? (
@@ -494,9 +501,10 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
           </div>
           {isOwner && (
             <div role="status" className={`rounded-xl border p-3 text-sm ${installerStatus?.available ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
-              <p className="font-semibold">{installerStatus?.available ? 'Installer approved for download' : installerStatus?.prepared ? 'Signed installer prepared — release approval pending' : 'Installer availability'}</p>
+              <p className="font-semibold">{installerStatus?.available ? 'Installer approved for download' : installerStatus?.prepared ? 'Private signed installer prepared — security approval pending' : 'Installer availability'}</p>
               <p className="mt-1 text-xs">{installerStatus?.message || 'Checking the verified installer release…'}</p>
-              {installerStatus?.available && <p className="mt-1 text-xs">The download is checked against the approved SHA-256 fingerprint. No ZIP or separate setup script.</p>}
+              {installerStatus?.prepared && !installerStatus?.available && <p className="mt-2 text-xs font-medium">The download stays locked until publisher/security approval is confirmed. Do not disable antivirus or install an untrusted publisher certificate.</p>}
+              {installerStatus?.available && <p className="mt-1 text-xs">The download is checked against its approved SHA-256 fingerprint. No ZIP or separate setup script. Only run it on your authorized shop PC.</p>}
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
@@ -695,12 +703,23 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 )}
 
                 {isOwner && (
-                  <details className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
-                    <summary className="font-semibold text-slate-600 cursor-pointer">Advanced: branch activation details</summary>
-                    <p className="mt-2 text-slate-500">Only needed for a PC with no compatible saved activation. Keep the key private.</p>
-                    <p className="mt-1 font-mono text-slate-800 break-all">Branch ID: {branch.id}</p>
-                    <p className="mt-1 font-mono text-slate-800 break-all">{branch.agentKey}</p>
-                  </details>
+                  <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-slate-900">
+                      <KeyRound className="w-4 h-4 text-blue-700" />
+                      <h4 className="font-semibold text-sm">New PC activation</h4>
+                    </div>
+                    <p className="text-xs text-slate-600">On the shop PC, open the approved Windows installer. If setup asks for activation, paste these two values, select the detected printer queues, and choose Validate and save. Existing activated PCs do not need this again.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => void copyActivation('Branch ID', branch.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-800"><Copy className="w-4 h-4" />Copy branch ID</button>
+                      <button type="button" disabled={!branch.agentKey} onClick={() => void copyActivation('Activation key', branch.agentKey)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-800 disabled:opacity-50"><Copy className="w-4 h-4" />Copy activation key</button>
+                      <button type="button" aria-expanded={revealedActivation === branch.id} onClick={() => setRevealedActivation(v => v === branch.id ? null : branch.id)} className="rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-blue-100">{revealedActivation === branch.id ? 'Hide details' : 'Reveal details'}</button>
+                    </div>
+                    {revealedActivation === branch.id && <div className="rounded-lg bg-white border border-blue-100 p-3 text-xs space-y-1">
+                      <p className="font-mono break-all">Branch ID: {branch.id}</p>
+                      <p className="font-mono break-all">Activation key: {branch.agentKey || 'Unavailable'}</p>
+                    </div>}
+                    <p className="text-[11px] text-slate-600">Owner access only. Keep the activation key private; never share it with customers. Check that this branch shows PC connected before promising immediate printing.</p>
+                  </div>
                 )}
               </div>
             );
