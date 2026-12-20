@@ -40,16 +40,29 @@ export default function App() {
   const [incomingShareId, setIncomingShareId] = useState<string | null>(null);
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('orders');
   const pendingPrintUploads = useRef(false);
+  const initialUrlApplied = useRef(false);
   const updatePendingPrintUploads = useCallback((pending: boolean) => { pendingPrintUploads.current = pending; }, []);
   const navigateView = (next: AppView) => {
     if (view === 'print' && next !== 'print' && pendingPrintUploads.current &&
         !window.confirm('Are you sure you want to leave Print Studio? Your uploaded documents and print settings will be lost.')) return false;
+    // Keep the address in sync so refreshing the admin does not return to Print Studio.
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', next);
+    if (next !== 'admin') url.searchParams.delete('tab');
+    if (next !== 'track') url.searchParams.delete('order');
+    if (next !== 'print') url.searchParams.delete('shareId');
+    window.history.replaceState(window.history.state, '', url.toString());
     setView(next);
     return true;
   };
 
   const openAdminAt = (tab: AdminTab) => {
-    if (navigateView('admin')) setAdminInitialTab(tab);
+    if (navigateView('admin')) {
+      setAdminInitialTab(tab);
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tab);
+      window.history.replaceState(window.history.state, '', url.toString());
+    }
   };
 
   const applyUrlParams = useCallback((branches: PublicBootstrap['branches']) => {
@@ -60,30 +73,35 @@ export default function App() {
     const targetTab = params.get('tab');
     const shareId = params.get('shareId');
 
-    if (targetTab === 'printers') {
-      setAdminInitialTab('printers');
-    }
+    // Deep links are consumed once. Background catalog/printer refreshes must
+    // never change the current screen, replay a share, or reset the admin tab.
+    if (!initialUrlApplied.current) {
+      initialUrlApplied.current = true;
+      if (targetTab && ['orders', 'printers', 'pricing', 'reports', 'branches', 'promotions', 'staff', 'system'].includes(targetTab)) {
+        setAdminInitialTab(targetTab as AdminTab);
+      }
 
-    if (shareId && /^[a-f0-9]{32}$/.test(shareId)) {
-      setIncomingShareId(shareId);
-      setView('print');
-      const cleanedUrl = new URL(window.location.href);
-      cleanedUrl.searchParams.delete('shareId');
-      window.history.replaceState({}, '', cleanedUrl.toString());
-    } else if (qrOrder) {
-      setTrackingOrderId(qrOrder.toUpperCase());
-      setView('track');
-    } else if (
-      targetView === 'print' ||
-      targetView === 'track' ||
-      targetView === 'tools' ||
-      targetView === 'admin'
-    ) {
-      setView(targetView);
+      if (shareId && /^[a-f0-9]{32}$/.test(shareId)) {
+        setIncomingShareId(shareId);
+        setView('print');
+        const cleanedUrl = new URL(window.location.href);
+        cleanedUrl.searchParams.delete('shareId');
+        window.history.replaceState({}, '', cleanedUrl.toString());
+      } else if (qrOrder) {
+        setTrackingOrderId(qrOrder.toUpperCase());
+        setView('track');
+      } else if (
+        targetView === 'print' ||
+        targetView === 'track' ||
+        targetView === 'tools' ||
+        targetView === 'admin'
+      ) {
+        setView(targetView);
+      }
     }
 
     setSelectedBranchId((prev) => {
-      if (qrBranch) {
+      if (!prev && qrBranch) {
         const matched = branches.find(
           (b) =>
             b.code.toUpperCase() === qrBranch.toUpperCase() ||

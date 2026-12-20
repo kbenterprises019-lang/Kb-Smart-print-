@@ -27,7 +27,7 @@ import type {
   PromotionBanner,
   StaffMember,
 } from '../shared/types';
-import { apiUrl, safeReadJson } from '../utils/api';
+import { apiUrl, getApiBaseUrl, safeReadJson } from '../utils/api';
 import { triggerBlobDownload } from '../utils/officeExporters';
 import { AdminConfigPanels } from './AdminConfigPanels';
 
@@ -57,13 +57,51 @@ interface OverviewData {
   backups: BackupSnapshotMeta[];
 }
 
+const ADMIN_SESSION_KEY = 'kb_smart_print_admin_session_v1';
+type AdminSession = { token: string; admin: StaffMember; apiBase: string };
+
+function clearSavedAdminSession() {
+  try { window.sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch { /* storage may be unavailable */ }
+}
+
+function readSavedAdminSession(): AdminSession | null {
+  try {
+    const raw = window.sessionStorage.getItem(ADMIN_SESSION_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as AdminSession;
+    if (
+      saved.apiBase === getApiBaseUrl() &&
+      typeof saved.token === 'string' && saved.token.length > 0 &&
+      typeof saved.admin?.id === 'string' && typeof saved.admin.fullName === 'string' &&
+      ['owner', 'manager', 'operator'].includes(saved.admin.role)
+    ) return saved;
+  } catch { /* invalid or unavailable session storage */ }
+  clearSavedAdminSession();
+  return null;
+}
+
+function saveAdminSession(token: string, admin: StaffMember) {
+  // Store only the server-issued session and public staff fields in this tab,
+  // never the password. The server checks the token's signature and expiry.
+  const { id, username, fullName, role, branchIds, isActive, createdAt, lastLoginAt } = admin;
+  try {
+    const session: AdminSession = { token, admin: { id, username, fullName, role, branchIds, isActive, createdAt, lastLoginAt }, apiBase: getApiBaseUrl() };
+    window.sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+  } catch { /* the current in-memory login still works */ }
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   initialTab = 'orders',
   onPublicDataChanged,
 }) => {
-  // Auth state kept strictly in React memory (never persisted to localStorage)
-  const [token, setToken] = useState<string | null>(null);
-  const [adminUser, setAdminUser] = useState<StaffMember | null>(null);
+  const [restoredSession] = useState(readSavedAdminSession);
+  const [token, setToken] = useState<string | null>(restoredSession?.token ?? null);
+  const [adminUser, setAdminUser] = useState<StaffMember | null>(restoredSession?.admin ?? null);
+  const sessionToken = useRef(token);
+  const mounted = useRef(false);
+  const overviewFetching = useRef(false);
+  const overviewRequest = useRef<AbortController | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [needsFirstRunSetup, setNeedsFirstRunSetup] = useState<boolean | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
@@ -99,7 +137,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => { setActionError(null); }, [actionOrder]);
 
   useEffect(() => {
-    fetch(apiUrl('/api/auth/status'))
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      overviewRequest.current?.abort();
+      overviewRequest.current = null;
+      overviewFetching.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    fetch(apiUrl('/api/auth/status'), { cache: 'no-store', signal: AbortSignal.timeout(15_000) })
       .then((r) => safeReadJson<{ needsFirstRunSetup?: boolean }>(r))
       .then((data) => {
         setNeedsFirstRunSetup(Boolean(data.needsFirstRunSetup));
@@ -111,28 +159,79 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNotice({ text, isError });
   }, []);
 
+  const logout = useCallback((message: string | null = null) => {
+    sessionToken.current = null;
+    overviewRequest.current?.abort();
+    overviewRequest.current = null;
+    overviewFetching.current = false;
+    clearSavedAdminSession();
+    setToken(null);
+    setAdminUser(null);
+    setOverview(null);
+    setOverviewError(null);
+    setLoadingOverview(false);
+    setPassword('');
+    setAuthError(message);
+    setNotice(null);
+    setActionOrder(null);
+    setActionInput1('');
+    setActionInput2('');
+  }, []);
+
+  const startSession = (nextToken: string, nextAdmin: StaffMember) => {
+    if (!mounted.current) return;
+    sessionToken.current = nextToken;
+    saveAdminSession(nextToken, nextAdmin);
+    setToken(nextToken);
+    setAdminUser(nextAdmin);
+    setOverview(null);
+    setOverviewError(null);
+    setPassword('');
+    setNeedsFirstRunSetup(false);
+  };
+
   const loadOverview = useCallback(async () => {
-    if (!token) return;
+    if (!token || sessionToken.current !== token || overviewFetching.current) return;
+    overviewFetching.current = true;
+    const controller = new AbortController();
+    overviewRequest.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), 20_000);
     setLoadingOverview(true);
+    setOverviewError(null);
     try {
       const res = await fetch(apiUrl('/api/admin/overview'), {
         headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal: controller.signal,
       });
-      if (res.status === 401) {
-        setToken(null);
-        setAdminUser(null);
+      if (!mounted.current || sessionToken.current !== token || overviewRequest.current !== controller) return;
+      if (res.status === 401 || res.status === 403) {
+        logout('Your session has expired or access has changed. Please sign in again.');
         return;
       }
       const data = await safeReadJson<OverviewData & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not load dashboard.');
+      if (!data || !data.pricing || !data.paymentSettings ||
+          ![data.branches, data.promotions, data.orders, data.customers, data.staff, data.backups].every(Array.isArray)) {
+        throw new Error('The server returned an incomplete dashboard. Retry to load the latest data.');
+      }
+      if (!mounted.current || sessionToken.current !== token || overviewRequest.current !== controller) return;
       setOverview(data);
       onPublicDataChanged();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to load admin overview.', true);
+      if (!mounted.current || sessionToken.current !== token || overviewRequest.current !== controller) return;
+      setOverviewError(err instanceof Error && err.name === 'AbortError'
+        ? 'The dashboard server took too long to respond. Please retry.'
+        : err instanceof Error ? err.message : 'Failed to load admin overview.');
     } finally {
-      setLoadingOverview(false);
+      window.clearTimeout(timer);
+      if (overviewRequest.current === controller) {
+        overviewRequest.current = null;
+        overviewFetching.current = false;
+        setLoadingOverview(false);
+      }
     }
-  }, [token, notify, onPublicDataChanged]);
+  }, [token, logout, onPublicDataChanged]);
 
   useEffect(() => {
     if (token) loadOverview();
@@ -153,6 +252,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const res = await fetch(apiUrl('/api/auth/bootstrap'), {
         method: 'POST',
+        signal: AbortSignal.timeout(20_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, fullName, password }),
       });
@@ -162,10 +262,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         error?: string;
       }>(res);
       if (!res.ok || !data.token || !data.admin) throw new Error(data.error || 'Owner setup failed.');
-      setToken(data.token);
-      setAdminUser(data.admin);
-      setNeedsFirstRunSetup(false);
-      setPassword('');
+      startSession(data.token, data.admin);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Owner setup failed.');
     } finally {
@@ -180,6 +277,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
+        signal: AbortSignal.timeout(20_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
@@ -189,11 +287,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         error?: string;
       }>(res);
       if (!res.ok || !data.token || !data.admin) throw new Error(data.error || 'Invalid credentials.');
-      setToken(data.token);
-      setAdminUser(data.admin);
-      setPassword('');
+      startSession(data.token, data.admin);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Login failed.');
+      setAuthError(err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError') ? 'The sign-in server took too long to respond. Please try again.' : err instanceof Error ? err.message : 'Login failed.');
     } finally {
       setAuthBusy(false);
     }
@@ -423,6 +519,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 minLength={3}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
                 placeholder="owner"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
               />
@@ -438,6 +535,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 minLength={needsFirstRunSetup ? 8 : 4}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                autoComplete={needsFirstRunSetup ? 'new-password' : 'current-password'}
                 placeholder="••••••••"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
               />
@@ -499,19 +597,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setToken(null);
-              setAdminUser(null);
-              setOverview(null);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 min-h-[40px]"
+            onClick={() => logout()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 min-h-[40px]"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Sign Out
+            Logout
           </button>
         </div>
       </div>
 
+      {!overview ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3" role="status">
+          <h2 className="font-semibold text-slate-900">{overviewError ? 'Dashboard could not load' : 'Opening your dashboard…'}</h2>
+          <p className="text-sm text-slate-600">{overviewError || 'Checking your session and loading the latest orders and printer status.'}</p>
+          {overviewError && <button type="button" onClick={loadOverview} disabled={loadingOverview} className="rounded-lg bg-slate-900 text-white px-4 py-2 text-sm font-semibold disabled:opacity-50">Retry dashboard</button>}
+        </div>
+      ) : (
+      <>
+      {overviewError && (
+        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Dashboard refresh failed. Displayed data may be outdated. {overviewError}
+          <button type="button" onClick={loadOverview} disabled={loadingOverview} className="ml-3 underline font-semibold">Retry</button>
+        </div>
+      )}
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -570,7 +678,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                setActiveTab(item.id);
+                const url = new URL(window.location.href);
+                url.searchParams.set('tab', item.id);
+                window.history.replaceState(window.history.state, '', url.toString());
+              }}
               className={`inline-flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap min-h-[42px] ${
                 activeTab === item.id
                   ? 'bg-slate-900 text-white'
@@ -878,6 +991,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
         </section>
       </div>
+
+      </>
+      )}
 
       {/* Order Action Modal (Verify Bank Payment / Controlled Reprint / Refund) */}
       {actionOrder && (
