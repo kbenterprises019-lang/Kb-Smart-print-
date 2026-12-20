@@ -106,6 +106,8 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   onOrderCreatedNavigateTrack,
   onPendingUploadsChange,
 }) => {
+  // Configuration indicates a gateway connection, not a confirmed settlement.
+  const automaticPaymentConfigured = paymentSettings.webhookConfigured || paymentSettings.providerApiConfigured;
   const bwFileInputRef = useRef<HTMLInputElement | null>(null);
   const colorFileInputRef = useRef<HTMLInputElement | null>(null);
   const [docs, setDocs] = useState<QueuedLocalDoc[]>([]);
@@ -780,7 +782,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           </h1>
           <p className="mt-1 text-sm text-slate-600 max-w-2xl">
             Upload PDF, Word, Excel, PowerPoint, or images, set individual print options for each
-            file, pay once via verified UPI, and track your print queue live.
+            file, pay once via UPI, and track payment verification and the print queue.
           </p>
         </div>
 
@@ -883,11 +885,15 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-900 flex items-start gap-3">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
           <div>
-            <strong className="font-semibold">Shop computer is currently offline.</strong> You can
-            still upload documents and place your order 24/7. Once payment is verified, your order
-            stays safely queued in the cloud and prints automatically when{' '}
-            {selectedBranch.name} reconnects.
+            <strong className="font-semibold">Shop computer is currently offline.</strong> You can prepare documents and orders 24/7. Printing is delayed until the shop computer and print service are available. Please confirm pickup timing with the shop before paying.
           </div>
+        </div>
+      )}
+
+      {!automaticPaymentConfigured && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-900 flex items-start gap-3">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
+          <p><strong>Automatic UPI verification is not connected.</strong> You can prepare an order, but please confirm payment with the shop before transferring money. A UTR submission alone does not confirm payment or start printing.</p>
         </div>
       )}
 
@@ -960,9 +966,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                   <span>Verified Payment Release Policy</span>
                 </div>
                 <p>
-                  Jobs are never released based solely on screenshots or unverified claims. After
-                  paying via UPI, submit your 12-digit UTR/Transaction Reference below for instant
-                  gateway or Kotak Bank / Google Pay Business verification.
+                  Jobs are never released based solely on screenshots or unverified claims. Submit your UTR after paying once. {automaticPaymentConfigured ? 'We will wait for verified settlement from the payment provider.' : 'Automatic verification is unavailable; the shop must confirm receipt in its bank account.'} Do not pay again while verification is pending.
                 </p>
               </div>
 
@@ -1771,7 +1775,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                 <div>
                   <h2 className="text-base font-bold text-slate-900">Unified Print Checkout</h2>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    One combined verified UPI payment for all {docs.length} document(s) across
+                    One combined UPI payment for all {docs.length} document(s) across
                     Black &amp; White and Colour.
                   </p>
                 </div>
