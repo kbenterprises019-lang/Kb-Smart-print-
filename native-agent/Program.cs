@@ -41,8 +41,9 @@ namespace KB.SmartPrint {
             Environment.ExitCode = 3;
             return;
 #else
+            bool background = Array.IndexOf(args, "--background") >= 0;
             if (ReleaseProtocol.IsProductionBinary && !ReleaseProtocol.ProductionBuild) {
-                MessageBox.Show("KB Smart Print cannot start because its approved publisher signature is invalid or unavailable. No orders were claimed.",
+                if (!background) MessageBox.Show("KB Smart Print cannot start because its approved publisher signature is invalid or unavailable. No orders were claimed.",
                     "KB Smart Print", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Environment.ExitCode = 1;
                 return;
@@ -54,9 +55,15 @@ namespace KB.SmartPrint {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     var form = new AgentForm();
-                    if (Array.IndexOf(args, "--background") >= 0) {
+                    if (background) {
+                        // Start in the tray without a taskbar button, visible window, or startup dialog.
                         form.ShowInTaskbar = false;
-                        form.Shown += (sender, e) => { form.Hide(); form.ShowInTaskbar = true; };
+                        form.Opacity = 0;
+                        form.Shown += (sender, e) => {
+                            form.Hide();
+                            form.Opacity = 1;
+                            form.ShowInTaskbar = true;
+                        };
                     }
                     Application.Run(form);
                 } finally { mutex.ReleaseMutex(); }

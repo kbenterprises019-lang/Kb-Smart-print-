@@ -33,6 +33,7 @@ namespace KB.SmartPrint {
             }
             ReleaseProtocol.SelfCheck();
             JournalSelfTest.Run();
+            SpoolerEvidenceSelfTest.Run();
             OrderPlanSelfTest.Run();
             PdfLayoutSelfTest.Run();
         }

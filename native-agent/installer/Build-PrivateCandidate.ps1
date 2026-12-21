@@ -22,7 +22,7 @@ $setup = Join-Path $PSScriptRoot 'output\KB-Smart-Print-Setup.exe'
 $payload = Join-Path $root 'bin\ProductionRelease'
 try {
     # One-time non-exportable publisher key; no PFX is ever created.
-    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=KB Enterprises KB Smart Print Private Release 20261218' -CertStoreLocation 'Cert:\CurrentUser\My' -Provider 'Microsoft Software Key Storage Provider' -KeyExportPolicy NonExportable -KeyUsage DigitalSignature -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddMonths(12)
+    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=KB Enterprises KB Smart Print Private Release 20261221' -CertStoreLocation 'Cert:\CurrentUser\My' -Provider 'Microsoft Software Key Storage Provider' -KeyExportPolicy NonExportable -KeyUsage DigitalSignature -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddMonths(12)
     $eku = @($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })
     if ($eku.Count -ne 1) { throw 'Code signing EKU not present' }
     $usage = @($eku[0].EnhancedKeyUsages | ForEach-Object { $_.Value })

@@ -1,4 +1,4 @@
-#define AppVersion "2.0.1"
+#define AppVersion "2.0.2"
 #ifdef KB_PACKAGING_CHECK
   #define PayloadDir "..\bin\ProductionCheck"
   #define OutputName "KB-Smart-Print-UNSIGNED-INTERNAL-CHECK"
@@ -57,10 +57,13 @@ end;
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 #ifndef KB_PACKAGING_CHECK
 #ifndef KB_PRIVATE_SIGNING_CHECK
+[InstallDelete]
+; Remove only the obsolete auto-start shortcut, not its program or saved settings.
+Type: files; Name: "{userstartup}\KB Smart Print PC Readiness.lnk"
 [Icons]
 Name: "{userprograms}\KB Smart Print"; Filename: "{app}\KB-Smart-Print.exe"
 Name: "{userstartup}\KB Smart Print"; Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--background"
 [Run]
-Filename: "{app}\KB-Smart-Print.exe"; Description: "Start KB Smart Print"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--background"; Flags: nowait skipifsilent
 #endif
 #endif

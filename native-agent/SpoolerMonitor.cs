@@ -83,13 +83,16 @@ namespace KB.SmartPrint {
             public bool Ambiguous { get { return observed.Count > 1; } }
             public bool Confirmed { get { return observed.Count == 1 && completed; } }
         }
-        // Only explicit positive spooler status is evidence of completion.
-        // A disappearing job is ambiguous, and driver status is not proof of physical output.
+        // Accept explicit positive Windows evidence: terminal job flags or a stopped
+        // job whose driver explicitly reports every page printed. Never infer success
+        // from a missing job, successful process exit, or zero-page counter.
         public static bool HasReportedCompletion(JobSnapshot job) {
             var bad = PrintJobStatus.Error | PrintJobStatus.Deleted | PrintJobStatus.Deleting |
                 PrintJobStatus.Offline | PrintJobStatus.PaperOut | PrintJobStatus.UserIntervention;
-            return (job.Status & bad) == 0 &&
-                (job.Status & (PrintJobStatus.Printed | PrintJobStatus.Completed)) != 0;
+            if ((job.Status & bad) != 0) return false;
+            if ((job.Status & (PrintJobStatus.Printed | PrintJobStatus.Completed)) != 0) return true;
+            var active = PrintJobStatus.Printing | PrintJobStatus.Spooling | PrintJobStatus.Paused;
+            return (job.Status & active) == 0 && job.TotalPages > 0 && job.PagesPrinted >= job.TotalPages;
         }
     }
 }
