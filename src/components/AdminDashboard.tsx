@@ -458,7 +458,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleMarkCounterDone = async (orderId: string) => {
-    if (!token) return;
+    if (!token || !window.confirm('Confirm that all physical pages for ' + orderId + ' have already come out of the printer. This does NOT send a print job.')) return;
     try {
       const res = await fetch(
         apiUrl(`/api/admin/orders/${encodeURIComponent(orderId)}/mark-counter-completed`),
@@ -468,7 +468,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ note: 'Physical print completed and verified at counter.' }),
+          body: JSON.stringify({ physicalOutputConfirmed: true, note: 'Physical print completed and verified at counter.' }),
         }
       );
       const data = await safeReadJson<{ error?: string }>(res);
@@ -951,13 +951,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {['AWAITING_PAYMENT','SUBMITTED_PENDING_VERIFICATION'].includes(order.paymentStatus)&&order.printStatus==='AWAITING_PAYMENT'&&(adminUser.role==='owner'||adminUser.role==='manager')&&<button type="button" disabled={quickAction!==null} onClick={()=>quickOrderAction(order,'approve-print')} className="rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50" title="Click only after confirming the actual payment received.">Approve &amp; Print · {formatINR(order.totalAmount)}</button>}
                         {['AWAITING_PAYMENT','QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus)&&!order.activeClaimToken&&order.printAttempts===0&&(adminUser.role==='owner'||adminUser.role==='manager')&&<button type="button" disabled={quickAction!==null} onClick={()=>quickOrderAction(order,'cancel')} className="rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700">Cancel Order</button>}
                         {order.paymentStatus === 'VERIFIED' &&
-                          ['QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus) && !order.activeClaimToken && (
+                          ['QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus) && !order.activeClaimToken && (
                             <button
                               type="button"
                               onClick={() => handleMarkCounterDone(order.id)}
                               className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                             >
-                              Mark Counter Printed
+                              Confirm Already Printed (Manual)
                             </button>
                           )}
 
