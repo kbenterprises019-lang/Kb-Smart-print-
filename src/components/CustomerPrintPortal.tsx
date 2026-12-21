@@ -42,6 +42,8 @@ import { BranchQrModal } from './BranchQrModal';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
 import { GoogleDriveModal, type ImportedDriveFileResult } from './GoogleDriveModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PromotionCarousel } from './PromotionCarousel';
+import { saveCancellationKey } from '../utils/orderAccess';
 import { PromotionsView } from './PromotionsView';
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per file
@@ -134,6 +136,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   // Checkout state
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const checkoutInFlight=useRef(false);
   const [uploadProgress, setUploadProgress] = useState<{ fileName: string; percent: number } | null>(
     null
   );
@@ -144,10 +147,6 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
   const paymentDialogRef = useRef<HTMLDialogElement | null>(null);
   const [createdUpiUri, setCreatedUpiUri] = useState<string>('');
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
-  const [utrInput, setUtrInput] = useState('');
-  const [utrMessage, setUtrMessage] = useState<string | null>(null);
-  const [utrError, setUtrError] = useState<string | null>(null);
-  const [submittingUtr, setSubmittingUtr] = useState(false);
   const [copiedVpa, setCopiedVpa] = useState(false);
 
   // Local selected files disappear on a hard refresh or a closed tab. Install
@@ -637,7 +636,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
 
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBranch || combiningRef.current || inspectingRef.current) return;
+    if (checkoutInFlight.current || !selectedBranch || combiningRef.current || inspectingRef.current) return;
     if (colourCombinationPending) { setUploadError('Combine the selected photos into A4 sheets before paying, or choose Print separately.'); return; }
     if (docs.length === 0) {
       setUploadError('Please upload at least one document to print.');
@@ -650,6 +649,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
     }
 
     setUploadError(null);
+    checkoutInFlight.current=true;
     setSubmittingOrder(true);
     setUploadProgress(null);
     try {
@@ -697,6 +697,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         'metadata',
         JSON.stringify({
           branchId: selectedBranch.id,
+          qrToken: new URLSearchParams(location.search).get('qr')||undefined,
           promoCode: promoCodeInput.trim(),
           items: resolvedItemMetas,
         })
@@ -706,7 +707,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         method: 'POST',
         body: formData,
       });
-      const data = await safeReadJson<{ order?: PrintOrder; upiUri?: string; error?: string }>(res);
+      const data = await safeReadJson<{ order?: PrintOrder; upiUri?: string; cancelKey?: string; error?: string }>(res);
       if (!res.ok || !data.order) {
         throw new Error(data.error || 'Could not create print order.');
       }
@@ -715,41 +716,14 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
       setCreatedOrder(data.order);
       setCreatedUpiUri(data.upiUri || '');
       setPaymentDialogOpen(true);
-      setUtrInput('');
-      setUtrMessage(null);
-      setUtrError(null);
+      if(data.cancelKey)saveCancellationKey(data.order.id,data.cancelKey);
       setDocs([]);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Order creation failed.');
     } finally {
+      checkoutInFlight.current=false;
       setSubmittingOrder(false);
       setUploadProgress(null);
-    }
-  };
-
-  const handleUtrSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!createdOrder) return;
-    setSubmittingUtr(true);
-    setUtrError(null);
-    setUtrMessage(null);
-    try {
-      const res = await fetch(
-        apiUrl(`/api/orders/${encodeURIComponent(createdOrder.id)}/submit-utr`),
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ utr: utrInput }),
-        }
-      );
-      const data = await safeReadJson<{ order?: PrintOrder; message?: string; error?: string }>(res);
-      if (!res.ok || !data.order) throw new Error(data.error || 'Could not submit UTR reference.');
-      setCreatedOrder(data.order);
-      setUtrMessage(data.message || 'UTR submitted for bank verification.');
-    } catch (err) {
-      setUtrError(err instanceof Error ? err.message : 'Unable to submit UTR.');
-    } finally {
-      setSubmittingUtr(false);
     }
   };
 
@@ -838,6 +812,8 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
         </div>
       </section>
 
+      <div className="flex flex-col sm:flex-row gap-2 items-start sm:items-center"><label htmlFor="pickup-branch" className="text-sm font-semibold">Pickup branch</label><select id="pickup-branch" value={selectedBranchId} onChange={e=>onSelectBranch(e.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm w-full sm:w-auto"><option value="" disabled>Select branch</option>{branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+      <PromotionCarousel promotions={promotions} onApply={setPromoCodeInput}/>
       {/* Incoming WhatsApp / Android Share Target Files Banner */}
       {(loadingSharedFiles || sharedFiles.length > 0) && (
         <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -910,7 +886,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
       {!automaticPaymentConfigured && (
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-900 flex items-start gap-3">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
-          <p><strong>Shop-confirmed UPI payment.</strong> Scan and pay once, then submit the transaction reference (UTR). Shop staff will confirm the received payment before releasing your order for printing.</p>
+          <p><strong>Shop-confirmed UPI payment.</strong> Scan and pay once. Shop staff will confirm the received payment before releasing your order for printing.</p>
         </div>
       )}
 
@@ -940,7 +916,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           </header>
           {(!automaticPaymentConfigured || branches.find((branch) => branch.id === createdOrder.branchId)?.agentStatus === 'offline') && (
             <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-              {!automaticPaymentConfigured && 'Shop staff will verify your received UPI payment. After paying once, submit your UTR below. '}
+              {!automaticPaymentConfigured && 'Shop staff will verify your received UPI payment. Please pay once only. '}
               {branches.find((branch) => branch.id === createdOrder.branchId)?.agentStatus === 'offline' && 'Shop PC is offline. Confirm pickup timing before paying. '}
               If you already paid, do not pay again.
             </p>
@@ -1011,36 +987,11 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                   <span>Verified Payment Release Policy</span>
                 </div>
                 <p>
-                  Jobs are never released based solely on screenshots or unverified claims. Submit your UTR after paying once. {automaticPaymentConfigured ? 'We will wait for verified settlement from the payment provider.' : 'The shop checks your received payment and releases the order for printing.'} Do not pay again while verification is pending.
+                  Jobs are never released based solely on screenshots or unverified claims. No reference number is required. {automaticPaymentConfigured ? 'We will wait for verified settlement from the payment provider.' : 'The shop checks your received payment and releases the order for printing.'} Do not pay again while verification is pending.
                 </p>
               </div>
 
-              <form onSubmit={handleUtrSubmit} className="space-y-3">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Submit UPI Transaction Reference / UTR (for bank verification)
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    type="text"
-                    required
-                    minLength={8}
-                    value={utrInput}
-                    onChange={(e) => setUtrInput(e.target.value)}
-                    placeholder="Enter 12-digit UPI UTR / RRN"
-                    className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={submittingUtr}
-                    className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    {submittingUtr ? 'Submitting…' : 'Submit UTR'}
-                  </button>
-                </div>
-                {utrMessage && <p className="text-xs font-medium text-emerald-700">{utrMessage}</p>}
-                {utrError && <p className="text-xs font-medium text-red-600">{utrError}</p>}
-              </form>
-
+              <p className="rounded-lg bg-blue-50 text-blue-900 p-3 text-sm">No transaction reference is required. Pay once using the QR or UPI app and track your order. The shop will confirm receipt before printing.</p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
                   type="button"
@@ -1938,14 +1889,14 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                       ? `Uploading (${uploadProgress.percent}%)…`
                       : 'Uploading & Generating UPI QR…'
                     : docs.length > 0
-                      ? `Create Order & Pay ${formatINR(totals.totalAmount)}`
+                      ? `Confirm Print Order · ${formatINR(totals.totalAmount)}`
                       : 'Upload Files to Continue'}
                 </button>
 
                 <p className="text-[11px] text-slate-500 leading-relaxed">
                   A unique Order ID is generated immediately for tracking. Documents are stored
                   privately and automatically deleted{' '}
-                  {paymentSettings.fileRetentionHoursAfterComplete}h after printing completes.
+                  48 hours after printing or cancellation.
                 </p>
               </form>
             </div>

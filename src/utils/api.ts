@@ -136,6 +136,7 @@ export function resolveAssetUrl(url: string): string {
   if (!url) return '';
   const trimmed = url.trim();
   if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/api/public/promotion-media/')) return apiUrl(trimmed);
   if (trimmed.startsWith('/src/assets/')) {
     return `.${trimmed}`;
   }

@@ -1,0 +1,11 @@
+import { readFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { build } from 'esbuild';
+const [file] = process.argv.slice(2);
+if(!file) throw Error('Supply the existing approved KB Smart Print Windows installer path.');
+const binary=await readFile(file);
+const hash=createHash('sha256').update(binary).digest('hex');
+if(binary.length!==2829232||hash!=='09f267f7c582948ebacb14af0f0a5c334194f77d1538aec302293370eda7fa76')throw Error('Installer fingerprint mismatch; refusing to build a private release.');
+await mkdir('build/private-worker',{recursive:true});
+await build({entryPoints:['worker/index.ts'],bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:'build/private-worker/index.js',define:{__KB_SIGNED_INSTALLER_BASE64__:JSON.stringify(binary.toString('base64'))},logLevel:'info'});
+console.log('Private Worker prepared. Keep build/private-worker/index.js outside the public repository.');

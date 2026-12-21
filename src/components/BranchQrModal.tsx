@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Download, MapPin, QrCode, X } from 'lucide-react';
-import QRCode from 'qrcode';
+import {getBranchQr} from '../utils/branchQr';
 import type { PublicBranch } from '../shared/types';
 
 interface BranchQrModalProps {
@@ -20,19 +20,11 @@ export const BranchQrModal: React.FC<BranchQrModalProps> = ({
   const [manualCode, setManualCode] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const origin = window.location.origin;
-    Promise.all(
-      branches.map(async (b) => {
-        const url = `${origin}/?branch=${encodeURIComponent(b.code)}`;
-        const dataUrl = await QRCode.toDataURL(url, { width: 220, margin: 1 });
-        return [b.id, dataUrl] as const;
-      })
-    ).then((entries) => {
-      setQrMap(Object.fromEntries(entries));
-    });
-  }, [branches]);
-
+  useEffect(()=>{
+    let active=true;
+    Promise.all(branches.map(async b=>{try{return [b.id,(await getBranchQr(b.id,b.code)).dataUrl] as const}catch{return [b.id,''] as const}})).then(entries=>{if(active)setQrMap(Object.fromEntries(entries))});
+    return()=>{active=false};
+  },[branches]);
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = manualCode.trim().toUpperCase();
