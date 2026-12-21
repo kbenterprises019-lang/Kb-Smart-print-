@@ -34,6 +34,7 @@ namespace KB.SmartPrint {
             ReleaseProtocol.SelfCheck();
             JournalSelfTest.Run();
             SpoolerEvidenceSelfTest.Run();
+            AgentWorkGateSelfTest.Run();
             OrderPlanSelfTest.Run();
             PdfLayoutSelfTest.Run();
         }

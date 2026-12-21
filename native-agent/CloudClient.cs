@@ -20,6 +20,7 @@ namespace KB.SmartPrint {
             if (String.IsNullOrWhiteSpace(branch) || String.IsNullOrWhiteSpace(key))
                 throw new ArgumentException("Branch activation required.");
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            ServicePointManager.FindServicePoint(uri).ConnectionLimit = 8;
             client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             client.BaseAddress = new Uri(uri.GetLeftPart(UriPartial.Authority));
             client.Timeout = TimeSpan.FromSeconds(60);

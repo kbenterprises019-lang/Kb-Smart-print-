@@ -11,6 +11,8 @@ namespace KB.SmartPrint {
         private bool checkingReadiness;
         private readonly Button activate = new Button();
         private readonly Timer timer = new Timer();
+        private readonly Timer queueTimer = new Timer();
+        private readonly AgentWorkGate heartbeatGate = new AgentWorkGate(), queueGate = new AgentWorkGate();
         private readonly NotifyIcon tray = new NotifyIcon();
         private CloudClient cloud;
         private BranchConfiguration config;
@@ -87,11 +89,13 @@ namespace KB.SmartPrint {
             tray.ContextMenuStrip = menu; tray.Visible = true;
             tray.DoubleClick += (s,e) => { Show(); WindowState = FormWindowState.Normal; ActivateWindow(); };
             timer.Interval = 30000;
-            timer.Tick += async (s,e) => { await RefreshReadiness(); await Heartbeat(); };
+            timer.Tick += async (s,e) => { await Heartbeat(); await RefreshReadiness(); };
+            queueTimer.Interval = 5000;
+            queueTimer.Tick += async (s,e) => await PollQueue();
             FormClosing += (s,e) => {
                 if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
             };
-            FormClosed += (s,e) => { timer.Stop(); tray.Dispose(); if (cloud != null) cloud.Dispose(); };
+            FormClosed += (s,e) => { timer.Stop(); queueTimer.Stop(); tray.Dispose(); if (cloud != null) cloud.Dispose(); };
             Shown += async (s,e) => {
                 try {
                     config = BranchConfiguration.LoadForStartup();
@@ -107,6 +111,7 @@ namespace KB.SmartPrint {
                         : "Local monitoring active. Live cloud printing is not enabled.";
                 await RefreshReadiness();
                 timer.Start();
+                queueTimer.Start();
             };
         }
         private void RefreshPrinterChoices() {
@@ -163,8 +168,8 @@ namespace KB.SmartPrint {
             return bundled;
         }
         private async Task ActivateBranchAsync(bool restoreSaved = false) {
-            if (busy) return;
-            busy = true; activate.Enabled = false; timer.Stop();
+            if (busy || heartbeatGate.IsRunning || queueGate.IsRunning) return;
+            busy = true; activate.Enabled = false; timer.Stop(); queueTimer.Stop();
             CloudClient candidate = null;
             try {
                 var c = restoreSaved ? config : new BranchConfiguration { BranchId = branch.Text.Trim(), AgentKey = key.Text.Trim(),
@@ -201,30 +206,53 @@ namespace KB.SmartPrint {
                 queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
                 status.Text = "Connected. Automatic printing authorized.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
-            finally { if (candidate != null) candidate.Dispose(); busy = false; activate.Enabled = true; if (!IsDisposed) timer.Start(); }
+            finally {
+                if (candidate != null) candidate.Dispose();
+                busy = false;
+                activate.Enabled = true;
+                if (!IsDisposed) { timer.Start(); queueTimer.Start(); }
+            }
         }
         private async Task Heartbeat() {
-            if (busy) return;
+            if (busy || IsDisposed) return;
             if (cloud == null) {
                 if (ProductionPrintingEnabled && config != null && config.UnattendedPrintingEnabled)
                     await ActivateBranchAsync(true);
                 return;
             }
-            busy = true;
-            try {
-                await cloud.Heartbeat(Printers(config));
-                if (ProductionPrintingEnabled && queue != null) {
-                    if (!ReleaseProtocol.IsApproved(await cloud.ReleaseStatus(), config.BranchId)) {
-                        status.Text = "Cloud authorization paused. No new orders claimed.";
-                        return;
-                    }
-                    await Task.Run(() => queue.ProcessOnce());
-                    status.Text = "Connected. Automatic queue active.";
-                } else status.Text = "Connected. Development monitor only.";
-            }
-            catch { status.Text = "Cloud unavailable. Retrying automatically."; }
-            finally { busy = false; }
+            // Connectivity must remain independent of slow downloads, conversion,
+            // Windows spooler monitoring and physical print completion.
+            await heartbeatGate.TryRun(async () => {
+                try {
+                    var client = cloud;
+                    var current = config;
+                    var printers = await Task.Run(() => Printers(current));
+                    var result = await client.Heartbeat(printers);
+                    object ok;
+                    if (result == null || !result.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
+                        throw new InvalidOperationException("Heartbeat not acknowledged.");
+                    if (!IsDisposed && !queueGate.IsRunning)
+                        status.Text = "Connected. Automatic queue active.";
+                } catch {
+                    if (!IsDisposed) status.Text = "Cloud unavailable. Retrying automatically.";
+                }
+            });
+        }
+        private async Task PollQueue() {
+            if (busy || IsDisposed || !ProductionPrintingEnabled || cloud == null || queue == null) return;
+            await queueGate.TryRun(async () => {
+                activate.Enabled = false;
+                try {
+                    var controller = queue;
+                    // The controller retains its authenticated claim, renewal, and
+                    // persistent per-document duplicate protections.
+                    await Task.Run(() => controller.ProcessOnce());
+                } catch {
+                    if (!IsDisposed) status.Text = "Print queue needs attention. See order status in dashboard.";
+                } finally {
+                    if (!IsDisposed) activate.Enabled = true;
+                }
+            });
         }
     }
 }
-
