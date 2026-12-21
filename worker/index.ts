@@ -1364,6 +1364,34 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return withCors(jsonResponse({ order: null }));
   }
 
+  // Renew only an existing, unexpired print lease owned by the authenticated branch.
+  const agentRenewMatch = pathname.match(/^\/api\/agent\/jobs\/([^/]+)\/renew$/);
+  if (method === 'POST' && agentRenewMatch) {
+    const { branch, error } = await requirePrintAgent(request, env);
+    if (error || !branch) return withCors(error!);
+    const order = await findOrderById(env.DB, decodeURIComponent(agentRenewMatch[1]));
+    const body = await readJsonBody<{ claimToken?: string }>(request);
+    if (!order || order.branchId !== branch.id || order.paymentStatus !== 'VERIFIED' ||
+        order.printStatus !== 'PRINTING' || !order.activeClaimToken ||
+        !body || typeof body.claimToken !== 'string' ||
+        !safeCompareSecret(body.claimToken, order.activeClaimToken)) {
+      return withCors(jsonResponse({ error: 'Invalid or expired print claim token.' }, 403));
+    }
+    const claimedMs = Date.parse(order.claimedAt || '');
+    if (!Number.isFinite(claimedMs) || Date.now() - claimedMs >= LEASE_TIMEOUT_MS) {
+      return withCors(jsonResponse({ error: 'Print lease expired; reconcile before retrying.' }, 409));
+    }
+    const now = new Date().toISOString();
+    order.claimedAt = now;
+    order.updatedAt = now;
+    try {
+      await saveOrder(env.DB, order);
+    } catch {
+      return withCors(jsonResponse({ error: 'Print claim changed; renewal not confirmed.' }, 409));
+    }
+    return withCors(jsonResponse({ ok: true, leaseExpiresAt: new Date(Date.parse(now) + LEASE_TIMEOUT_MS).toISOString() }));
+  }
+
   // Stream stored Google Drive document strictly to the Print Agent holding the active claimToken
   const agentFileMatch = pathname.match(/^\/api\/agent\/files\/([^/]+)\/([^/]+)$/);
   if (method === 'GET' && agentFileMatch) {
@@ -1814,7 +1842,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     if (action === 'mark-counter-completed') {
-      if(!['QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus)||order.activeClaimToken)return withCors(jsonResponse({error:'Order is not available for counter completion.'},409));
+      if(!['QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus)||order.activeClaimToken||body.physicalOutputConfirmed!==true)return withCors(jsonResponse({error:'Only physically printed offline/failed orders may be manually completed after explicit confirmation.'},409));
       if (order.paymentStatus !== 'VERIFIED') {
         return withCors(
           jsonResponse(
