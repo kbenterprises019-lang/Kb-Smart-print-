@@ -65,7 +65,7 @@ export function buildDefaultPaymentSettings(env: WorkerEnv): PaymentGatewaySetti
     providerLabel: 'Authorized UPI Payment Gateway',
     webhookConfigured: Boolean(env.PAYMENT_WEBHOOK_SECRET),
     providerApiConfigured: Boolean(env.UPI_PROVIDER_API_KEY),
-    fileRetentionHoursAfterComplete: 24,
+    fileRetentionHoursAfterComplete: 48,
     fileRetentionHoursUnpaid: 48,
   };
 }
@@ -351,6 +351,7 @@ export async function getPaymentSettings(
   const stored = safeJsonParse(row?.value_json, buildDefaultPaymentSettings(env));
   return {
     ...stored,
+    fileRetentionHoursAfterComplete: 48,
     webhookConfigured: Boolean(env.PAYMENT_WEBHOOK_SECRET),
     providerApiConfigured: Boolean(env.UPI_PROVIDER_API_KEY),
   };
@@ -616,12 +617,18 @@ export async function upsertStaff(db: D1Database, s: StoredStaffRecord): Promise
     .run();
 }
 
+const orderVersions = new WeakMap<PrintOrder, string>();
+function trackedOrder(raw: string): PrintOrder | null {
+  const order=safeJsonParse<PrintOrder | null>(raw,null);
+  if(order) orderVersions.set(order,raw);
+  return order;
+}
 export async function listOrders(db: D1Database): Promise<PrintOrder[]> {
   const { results } = await db
     .prepare('SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 500')
     .all<{ order_json: string }>();
   return results
-    .map((r) => safeJsonParse<PrintOrder | null>(r.order_json, null))
+    .map((r) => trackedOrder(r.order_json))
     .filter((o): o is PrintOrder => Boolean(o));
 }
 
@@ -630,7 +637,7 @@ export async function findOrderById(db: D1Database, orderId: string): Promise<Pr
     .prepare('SELECT order_json FROM orders WHERE UPPER(id) = UPPER(?) LIMIT 1')
     .bind(orderId)
     .first<{ order_json: string }>();
-  return row ? safeJsonParse<PrintOrder | null>(row.order_json, null) : null;
+  return row ? trackedOrder(row.order_json) : null;
 }
 
 export async function findOrdersByPhoneSuffix(
@@ -642,16 +649,18 @@ export async function findOrdersByPhoneSuffix(
     .bind(`%${last10Digits}`)
     .all<{ order_json: string }>();
   return results
-    .map((r) => safeJsonParse<PrintOrder | null>(r.order_json, null))
+    .map((r) => trackedOrder(r.order_json))
     .filter((o): o is PrintOrder => Boolean(o));
 }
 
 export async function saveOrder(db: D1Database, order: PrintOrder): Promise<void> {
-  await db
+  const previous=orderVersions.get(order);
+  const result=await db
     .prepare(
       `INSERT INTO orders
        (id, branch_id, branch_name, customer_name, customer_phone, customer_email, payment_status, print_status, total_amount, active_claim_token, claimed_at, print_attempts, max_print_attempts, created_at, updated_at, completed_at, order_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? = '' OR EXISTS (SELECT 1 FROM orders WHERE id=? AND order_json=?)
        ON CONFLICT(id) DO UPDATE SET
          payment_status = excluded.payment_status,
          print_status = excluded.print_status,
@@ -661,7 +670,8 @@ export async function saveOrder(db: D1Database, order: PrintOrder): Promise<void
          max_print_attempts = excluded.max_print_attempts,
          updated_at = excluded.updated_at,
          completed_at = excluded.completed_at,
-         order_json = excluded.order_json`
+         order_json = excluded.order_json
+       WHERE orders.order_json = ?`
     )
     .bind(
       order.id,
@@ -680,9 +690,11 @@ export async function saveOrder(db: D1Database, order: PrintOrder): Promise<void
       order.createdAt,
       order.updatedAt,
       order.completedAt,
-      JSON.stringify(order)
+      JSON.stringify(order),previous || '',order.id,previous || '',previous || ''
     )
     .run();
+  if(!result.meta?.changes) throw new Error('Order changed concurrently. Refresh before retrying.');
+  orderVersions.set(order,JSON.stringify(order));
 }
 
 export async function listOrdersForBranch(db: D1Database, branchId: string): Promise<PrintOrder[]> {
@@ -691,7 +703,7 @@ export async function listOrdersForBranch(db: D1Database, branchId: string): Pro
     .bind(branchId)
     .all<{ order_json: string }>();
   return results
-    .map((r) => safeJsonParse<PrintOrder | null>(r.order_json, null))
+    .map((r) => trackedOrder(r.order_json))
     .filter((o): o is PrintOrder => Boolean(o));
 }
 
@@ -718,7 +730,8 @@ export async function atomicClaimOrder(
          AND payment_status = 'VERIFIED'
          AND print_status = 'QUEUED'
          AND active_claim_token IS NULL
-         AND print_attempts < max_print_attempts`
+         AND print_attempts < max_print_attempts
+         AND order_json = ?`
     )
     .bind(
       claimToken,
@@ -726,7 +739,7 @@ export async function atomicClaimOrder(
       order.printAttempts,
       order.updatedAt,
       JSON.stringify(order),
-      order.id
+      order.id,orderVersions.get(order)||''
     )
     .run();
   return Boolean(res.success && (res.meta?.changes ?? 0) > 0);
@@ -843,7 +856,8 @@ export async function createBackupSnapshot(
   reason: string
 ): Promise<BackupSnapshotMeta> {
   const snapshot = await exportFullDatabaseState(db, env);
-  const snapshotJson = JSON.stringify(snapshot);
+  // Configuration snapshots must not preserve expired customer files or resurrect print jobs.
+  const snapshotJson = JSON.stringify({...snapshot,orders:[]});
   const now = new Date().toISOString();
   const stamp = now.replace(/[:.]/g, '-');
   const safeReason = reason.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'manual';
@@ -910,8 +924,7 @@ export async function restoreFromDatabaseState(
   await db.batch([
     db.prepare('DELETE FROM branches'),
     db.prepare('DELETE FROM promotions'),
-    db.prepare('DELETE FROM staff'),
-    db.prepare('DELETE FROM orders'),
+
   ]);
 
   await savePricing(db, state.pricing);
@@ -924,12 +937,7 @@ export async function restoreFromDatabaseState(
   for (const p of state.promotions || []) {
     await upsertPromotion(db, p);
   }
-  for (const s of state.staff || []) {
-    await upsertStaff(db, s);
-  }
-  for (const o of state.orders || []) {
-    await saveOrder(db, o);
-  }
+  // Never restore stale jobs or credentials from a configuration backup.
 }
 
 export async function restoreBackupByFileName(

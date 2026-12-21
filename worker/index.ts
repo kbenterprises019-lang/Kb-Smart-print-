@@ -1,3 +1,7 @@
+import { nativeReleaseEnabled, nativeClaimAllowed } from './nativeRelease.ts';
+import { pcInstallerStatus, verifiedInstaller } from './pcInstaller.ts';
+import { cleanupTerminalOrders, canCancel, digest, ensureProductionSchema, handleProductionFeature, sessionCurrent, validateBranchQr } from './productionFeatures.ts';
+import { wrapTrustedAdminFetch } from './trustedAdminSession.js';
 import {
   buildMultiBranchWindowsSuiteZipBytes,
   buildWindowsPrintAgentZipBytes,
@@ -180,6 +184,9 @@ async function readJsonBody<T = Record<string, unknown>>(request: Request): Prom
 function sanitizeOrderForCustomer(order: PrintOrder): PrintOrder {
   return {
     ...order,
+    customerCancelHash: undefined,
+    customerName: 'Customer', customerPhone: '', customerEmail: '', auditLog: [],
+    payment: {...order.payment,customerSubmittedUtr:null,verifiedBankUtr:null},
     activeClaimToken: null,
     documents: order.documents.map((d) => ({
       ...d,
@@ -222,7 +229,7 @@ async function requireAdmin(
   }
   const token = authHeader.slice(7).trim();
   const session = await verifySessionToken(token, getEffectiveSessionSecret(env));
-  if (!session) {
+  if (!session || !await sessionCurrent(env,session)) {
     return {
       error: jsonResponse({ error: 'Session expired or invalid. Please sign in again.' }, 401),
     };
@@ -258,7 +265,7 @@ async function requirePrintAgent(
 async function cleanupExpiredResources(env: WorkerEnv): Promise<{ deletedFiles: number }> {
   const db = env.DB;
   const nowMs = Date.now();
-  let deletedFiles = 0;
+  let deletedFiles = (await cleanupTerminalOrders(env)).deletedFiles;
 
   // 1. Clean expired staged uploads (abandoned > 60 min)
   const expiredStaged = await listExpiredStagedUploads(db, nowMs - STAGED_UPLOAD_TTL_MS);
@@ -296,36 +303,14 @@ async function cleanupExpiredResources(env: WorkerEnv): Promise<{ deletedFiles: 
   const orders = await listOrders(db);
 
   for (const order of orders) {
-    const isCompletedExpired =
-      order.printStatus === 'COMPLETED' &&
-      order.completedAt &&
-      nowMs - Date.parse(order.completedAt) > completedMs;
-    const isUnpaidExpired =
-      order.paymentStatus !== 'VERIFIED' && nowMs - Date.parse(order.createdAt) > unpaidMs;
+    if(['COMPLETED','CANCELLED','REFUNDED'].includes(order.printStatus))continue;
+    const isUnpaidExpired=order.paymentStatus!=='VERIFIED' && nowMs-Date.parse(order.createdAt)>unpaidMs;
+    if(!isUnpaidExpired||!canCancel(order))continue;
+    order.printStatus='CANCELLED';
+    order.updatedAt=new Date().toISOString();
+    order.auditLog.push({timestamp:order.updatedAt,actor:'Retention Policy Worker',action:'UNPAID_ORDER_EXPIRED',note:'Unpaid reservation expired; terminal retention policy now applies.'});
+    try { await saveOrder(db,order); } catch { /* A newer payment or cancellation won the compare-and-swap. */ }
 
-    if (!isCompletedExpired && !isUnpaidExpired) continue;
-
-    let modified = false;
-    for (const doc of order.documents) {
-      if (doc.storedFileName && !doc.fileDeletedAt) {
-        if (isDriveStorageConfigured(env)) {
-          await deleteFileFromDrive(env, doc.storedFileName);
-        }
-        doc.storedFileName = null;
-        doc.fileDeletedAt = new Date().toISOString();
-        deletedFiles++;
-        modified = true;
-      }
-    }
-    if (modified) {
-      order.auditLog.push({
-        timestamp: new Date().toISOString(),
-        actor: 'Retention Policy Worker',
-        action: 'PRIVATE_FILES_PURGED',
-        note: 'Expired customer documents removed from Google Drive storage per retention policy.',
-      });
-      await saveOrder(db, order);
-    }
   }
 
   return { deletedFiles };
@@ -351,6 +336,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   };
 
   await ensureSeeded(env.DB, env);
+  const productionResponse=await handleProductionFeature(request,env,requireAdmin);
+  if(productionResponse) return withCors(productionResponse);
 
   // =========================================================================
   // PWA WEB SHARE TARGET (Direct WhatsApp / Android Share Sheet)
@@ -785,6 +772,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
 
       let meta: {
         branchId: string;
+        qrToken?: string;
         customerName?: string;
         customerPhone?: string;
         customerEmail?: string;
@@ -807,6 +795,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         return withCors(jsonResponse({ error: 'Selected branch is invalid or inactive.' }, 400));
       }
 
+      if(meta.qrToken && !await validateBranchQr(env,branch.id,meta.qrToken))return withCors(jsonResponse({error:'This counter QR has expired. Choose the branch manually or scan the latest QR.'},409));
       const rawName = String(meta.customerName || '').trim().slice(0, 80);
       const customerName = rawName.length >= 2 ? rawName : 'Walk-in Customer';
       const customerPhone = String(meta.customerPhone || '')
@@ -982,10 +971,12 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
 
       const totals = calculateOrderTotals(quotes, pricingSnapshot, promoDiscountPercent);
       const orderId = generateOrderId();
+      const cancelKey=randomHex(32);
       const now = new Date().toISOString();
 
       const order: PrintOrder = {
         id: orderId,
+        customerCancelHash: await digest(cancelKey),
         branchId: branch.id,
         branchName: branch.name,
         customerName,
@@ -1050,6 +1041,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         jsonResponse(
           {
             order: sanitizeOrderForCustomer(order),
+            cancelKey,
             upiUri,
             branchOnline: branch.agentStatus === 'online',
           },
@@ -1070,6 +1062,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     const orderId = decodeURIComponent(utrMatch[1]);
     const order = await findOrderById(env.DB, orderId);
     if (!order) return withCors(jsonResponse({ error: 'Order not found.' }, 404));
+    if (!canCancel(order) || order.printStatus==='CANCELLED')return withCors(jsonResponse({error:'Order no longer accepts payment references.'},409));
     if (order.paymentStatus === 'VERIFIED') {
       return withCors(
         jsonResponse({
@@ -1139,15 +1132,9 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       );
     }
 
-    if (phone.length >= 10) {
-      const matching = (await findOrdersByPhoneSuffix(env.DB, phone.slice(-10))).map(
-        sanitizeOrderForCustomer
-      );
-      return withCors(jsonResponse({ orders: matching }));
-    }
 
     return withCors(
-      jsonResponse({ error: 'Provide an Order ID or 10-digit mobile number to track.' }, 400)
+      jsonResponse({ error: 'Provide the unique Order ID to track.' }, 400)
     );
   }
 
@@ -1207,12 +1194,13 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     const order = await findOrderById(env.DB, orderId);
     if (!order) return withCors(jsonResponse({ error: 'Order not found.' }, 404));
 
-    if (typeof amount === 'number' && Math.abs(amount - order.totalAmount) > 0.01) {
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || Math.round(amount*100)!==Math.round(order.totalAmount*100)) {
       return withCors(
         jsonResponse({ error: 'Paid amount does not match quoted order total.' }, 400)
       );
     }
 
+    if (['CANCELLED','REFUNDED','COMPLETED'].includes(order.printStatus)) return withCors(jsonResponse({error:'Order closed; reconcile the payment at the shop.'},409));
     if (order.paymentStatus !== 'VERIFIED') {
       const branch = await findBranchByIdOrCode(env.DB, order.branchId);
       releaseOrderAfterVerifiedPayment(
@@ -1300,10 +1288,19 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return withCors(jsonResponse({ ok: true, recoveredOrders: recovered, serverTime: now }));
   }
 
+  if (method === 'POST' && pathname === '/api/agent/release-status') {
+    const { branch, error } = await requirePrintAgent(request, env);
+    if (error || !branch) return withCors(error!);
+    const releaseRequest = await request.json().catch(() => null) as {protocolVersion?:number}|null;
+    if (releaseRequest?.protocolVersion !== 3) return withCors(jsonResponse({error:'Unsupported native agent release protocol.'},400));
+    return withCors(jsonResponse({ok:true,branchId:branch.id,protocolVersion:3,livePrintingEnabled:nativeReleaseEnabled(env.KB_LIVE_PRINTING,env.KB_LIVE_BRANCH_IDS,branch.id)}));
+  }
   if (method === 'POST' && pathname === '/api/agent/jobs/claim') {
     const { branch, error } = await requirePrintAgent(request, env);
     if (error || !branch) return withCors(error!);
 
+    const claimRequest = await request.json().catch(() => null) as {protocolVersion?:number}|null;
+    if (!nativeClaimAllowed(claimRequest?.protocolVersion,nativeReleaseEnabled(env.KB_LIVE_PRINTING,env.KB_LIVE_BRANCH_IDS,branch.id))) return withCors(jsonResponse({error:'Native live printing is not enabled.'},403));
     const nowMs = Date.now();
     const branchOrders = await listOrdersForBranch(env.DB, branch.id);
 
@@ -1492,6 +1489,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         authHeader.slice(7).trim(),
         getEffectiveSessionSecret(env)
       );
+      if(currentAdmin && !await sessionCurrent(env,currentAdmin))currentAdmin=null;
     }
 
     return withCors(
@@ -1579,7 +1577,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       return withCors(jsonResponse({ error: 'Username and password are required.' }, 400));
     }
 
-    const envPasscode = (env.ADMIN_PASSCODE || '').trim();
+    await ensureProductionSchema(env);
+    const envPasscode = (await env.DB.prepare("SELECT changed_at FROM kb_security_epoch WHERE staff_id='env-owner'").first()) ? '' : (env.ADMIN_PASSCODE || '').trim();
     if (
       envPasscode &&
       (username === 'owner' || username === 'admin') &&
@@ -1736,6 +1735,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     if (!body) return withCors(jsonResponse({ error: 'Invalid JSON request payload.' }, 400));
 
     if (action === 'verify-payment') {
+      if(!canCancel(order))return withCors(jsonResponse({error:'Order is no longer eligible for approval.'},409));
       const bankUtr = String(body.bankUtr || '')
         .replace(/[^a-zA-Z0-9]/g, '')
         .trim()
@@ -1767,6 +1767,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     if (action === 'reprint') {
+      if(order.printStatus==='COMPLETED' && Date.parse(order.completedAt||order.updatedAt)<=Date.now()-48*3600000)return withCors(jsonResponse({error:'This order is expired and cannot be reprinted.'},409));
+      if(!['COMPLETED','FAILED'].includes(order.printStatus))return withCors(jsonResponse({error:'Reprint requires a completed or failed order.'},409));
       if (order.paymentStatus !== 'VERIFIED') {
         return withCors(
           jsonResponse({ error: 'Cannot reprint an order without verified payment.' }, 400)
@@ -1812,6 +1814,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     if (action === 'mark-counter-completed') {
+      if(!['QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus)||order.activeClaimToken)return withCors(jsonResponse({error:'Order is not available for counter completion.'},409));
       if (order.paymentStatus !== 'VERIFIED') {
         return withCors(
           jsonResponse(
@@ -1841,6 +1844,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     if (action === 'refund') {
+      if(order.activeClaimToken||order.printStatus==='PRINTING'||order.paymentStatus!=='VERIFIED')return withCors(jsonResponse({error:'Only verified, unclaimed payments may be reconciled as refunded.'},409));
       const reason = String(body.reason || '').trim().slice(0, 200);
       const refundReference = String(body.refundReference || '').trim().slice(0, 60);
       if (reason.length < 4 || refundReference.length < 4) {
@@ -2022,6 +2026,19 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return withCors(jsonResponse({ branch }, 201));
   }
 
+  if (method === 'GET' && (pathname === '/api/admin/pc-installer' || pathname === '/api/admin/pc-installer/download')) {
+    const {admin,error}=await requireAdmin(request,env,['owner']);
+    if(error||!admin)return withCors(error!);
+    const status=await pcInstallerStatus(env.KB_PC_INSTALLER_APPROVED);
+    const headers={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff'};
+    if(pathname.endsWith('/download')){
+      if(!status.available)return withCors(jsonResponse({error:'The signed Windows installer has not been approved for release.'},409,headers));
+      const bytes=await verifiedInstaller();
+      if(!bytes)return withCors(jsonResponse({error:'Installer integrity verification failed.'},503,headers));
+      return withCors(new Response(bytes.buffer,{headers:{...headers,'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="KB-Smart-Print-Setup.exe"'}}));
+    }
+    return withCors(jsonResponse(status,200,headers));
+  }
   const branchZipMatch = pathname.match(/^\/api\/admin\/branches\/([^/]+)\/agent-zip$/);
   if (method === 'GET' && branchZipMatch) {
     const { admin, error } = await requireAdmin(request, env, ['owner', 'manager']);
@@ -2157,6 +2174,10 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
 
     const promoId = decodeURIComponent(promoMatch[1]);
     if (method === 'DELETE') {
+      await ensureProductionSchema(env);
+      const media=await env.DB.prepare('SELECT drive_id FROM kb_promo_media WHERE id=?').bind(promoId).first<{drive_id:string}>();
+      if(media&&!await deleteFileFromDrive(env,media.drive_id))return withCors(jsonResponse({error:'Could not remove stored promotion media. Retry later.'},503));
+      await env.DB.prepare('DELETE FROM kb_promo_media WHERE id=?').bind(promoId).run();
       await deletePromotion(env.DB, promoId);
       await createBackupSnapshot(env.DB, env, 'promo_deleted');
       return withCors(jsonResponse({ ok: true }));
@@ -2249,6 +2270,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     };
 
     await upsertStaff(env.DB, member);
+    if(typeof body.password==='string'&&body.password.length>=8){await ensureProductionSchema(env);await env.DB.batch([env.DB.prepare('INSERT INTO kb_security_epoch(staff_id,changed_at) VALUES(?,?) ON CONFLICT(staff_id) DO UPDATE SET changed_at=excluded.changed_at').bind(member.id,Date.now()),env.DB.prepare('DELETE FROM kb_recovery WHERE staff_id=?').bind(member.id)]);}
     await createBackupSnapshot(env.DB, env, 'staff_added');
     return withCors(jsonResponse({ staff: toPublicStaff(member) }, 201));
   }
@@ -2277,6 +2299,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     await upsertStaff(env.DB, member);
+    if(typeof body.password==='string'&&body.password.length>=8){await ensureProductionSchema(env);await env.DB.batch([env.DB.prepare('INSERT INTO kb_security_epoch(staff_id,changed_at) VALUES(?,?) ON CONFLICT(staff_id) DO UPDATE SET changed_at=excluded.changed_at').bind(member.id,Date.now()),env.DB.prepare('DELETE FROM kb_recovery WHERE staff_id=?').bind(member.id)]);}
     await createBackupSnapshot(env.DB, env, 'staff_updated');
     return withCors(jsonResponse({ staff: toPublicStaff(member) }));
   }
@@ -2342,7 +2365,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   return withCors(jsonResponse({ error: 'API endpoint not found.' }, 404));
 }
 
-export default {
+const worker = {
   async fetch(
     request: Request,
     env: WorkerEnv,
@@ -2381,3 +2404,6 @@ export default {
     );
   },
 };
+
+worker.fetch = wrapTrustedAdminFetch(worker.fetch.bind(worker), { getEffectiveSessionSecret, computeHmacHex, safeCompareSecret, signSessionToken, verifySessionToken, findStaffById, toPublicStaff, sessionCurrent });
+export default worker;

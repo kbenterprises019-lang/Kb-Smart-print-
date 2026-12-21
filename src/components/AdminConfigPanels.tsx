@@ -23,7 +23,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import QRCode from 'qrcode';
+import {getBranchQr,type BranchQr} from '../utils/branchQr';
 import { formatINR } from '../shared/pricing';
 import type {
   BackupSnapshotMeta,
@@ -84,33 +84,23 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
     canonQueueName: 'Canon imageRUNNER ADVANCE 6575 III',
     epsonQueueName: 'EPSON L3110 Series',
   });
-  const [branchQrMap, setBranchQrMap] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (activeSection !== 'branches') return;
-    const origin = window.location.origin;
-    Promise.all(
-      branches.map(async (b) => {
-        const qr = await QRCode.toDataURL(`${origin}/?branch=${encodeURIComponent(b.code)}`, {
-          width: 240,
-          margin: 1,
-        });
-        return [b.id, qr] as const;
-      })
-    ).then((entries) => setBranchQrMap(Object.fromEntries(entries)));
-  }, [activeSection, branches]);
-
-  // ---- Promotion creator ----
-  const [newPromo, setNewPromo] = useState({
-    title: '',
-    subtitle: '',
-    mediaType: 'image' as 'image' | 'video' | 'announcement',
-    mediaUrl: '/src/assets/images/kb_print_studio_banner_1797229323141.jpg',
-    discountCode: '',
-    discountPercent: 0,
-    ctaLabel: 'Apply Offer',
-  });
-
+  const [branchQrMap,setBranchQrMap]=useState<Record<string,string>>({});
+  const [qrDetails,setQrDetails]=useState<Record<string,BranchQr>>({});
+  const [qrErrors,setQrErrors]=useState<Record<string,string>>({});
+  const [qrBusy,setQrBusy]=useState<string|null>(null);
+  useEffect(()=>{
+    if(activeSection!=='branches')return;
+    let alive=true;
+    const update=()=>Promise.all(branches.map(async b=>{try{const info=await getBranchQr(b.id,b.code);if(alive){setQrDetails(v=>({...v,[b.id]:info}));setBranchQrMap(v=>({...v,[b.id]:info.dataUrl}));setQrErrors(v=>({...v,[b.id]:''}))}}catch(e){if(alive)setQrErrors(v=>({...v,[b.id]:e instanceof Error?e.message:'QR unavailable'}))}}));
+    void update();const timer=setInterval(update,60000);return()=>{alive=false;clearInterval(timer)};
+  },[activeSection,branches.map(b=>b.id+':'+b.code).join('|')]);
+  const changeQr=async(branch:Branch,period:'weekly'|'monthly')=>{
+    setQrBusy(branch.id);
+    try{const r=await fetch(apiUrl('/api/admin/branches/'+encodeURIComponent(branch.id)+'/qr'),{method:'PUT',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({period})});const d=await safeReadJson<{error?:string}>(r);if(!r.ok)throw new Error(d.error||'Could not update QR');const info=await getBranchQr(branch.id,branch.code);setQrDetails(v=>({...v,[branch.id]:info}));setBranchQrMap(v=>({...v,[branch.id]:info.dataUrl}));onNotify('New rotating QR ready. Replace the old printed QR at the counter.')}catch(e){onNotify(e instanceof Error?e.message:'QR update failed',true)}finally{setQrBusy(null)}
+  };
+  const [newPromo,setNewPromo]=useState({title:'',subtitle:'',mediaType:'image' as 'image'|'video'|'announcement',discountCode:'',discountPercent:0});
+  const [promoFile,setPromoFile]=useState<File|null>(null);
+  const [promoBusy,setPromoBusy]=useState(false);
   // ---- Staff creator ----
   const [newStaff, setNewStaff] = useState({
     username: '',
@@ -279,30 +269,14 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
     }
   };
 
-  const handleCreatePromo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch(apiUrl('/api/admin/promotions'), {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify(newPromo),
-      });
-      const data = await safeReadJson<any>(res);
-      if (!res.ok) throw new Error(data.error || 'Could not add promotion.');
-      setNewPromo({
-        title: '',
-        subtitle: '',
-        mediaType: 'image',
-        mediaUrl: './src/assets/images/kb_print_studio_banner_1797229323141.jpg',
-        discountCode: '',
-        discountPercent: 0,
-        ctaLabel: 'Apply Offer',
-      });
-      await onRefresh();
-      onNotify('Shop promotion published to customer homepage.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to create promotion.', true);
-    }
+  const handleCreatePromo=async(e:React.FormEvent<HTMLFormElement>)=>{
+    e.preventDefault();if(promoBusy)return;const form=e.currentTarget;
+    if(newPromo.mediaType!=='announcement'&&!promoFile){onNotify('Choose a promotion image, GIF or video.',true);return}
+    setPromoBusy(true);
+    try{const body=new FormData();body.set('title',newPromo.title);body.set('subtitle',newPromo.subtitle);body.set('discountCode',newPromo.discountCode);body.set('discountPercent',String(newPromo.discountPercent));if(newPromo.mediaType!=='announcement'&&promoFile)body.set('media',promoFile);
+      const res=await fetch(apiUrl('/api/admin/promotion-upload'),{method:'POST',headers:{Authorization:'Bearer '+token},body});const data=await safeReadJson<{error?:string}>(res);if(!res.ok)throw new Error(data.error||'Upload failed.');
+      setNewPromo({title:'',subtitle:'',mediaType:'image',discountCode:'',discountPercent:0});setPromoFile(null);form.reset();await onRefresh();onNotify('Shop promotion published to homepage.');
+    }catch(e){onNotify(e instanceof Error?e.message:'Promotion upload failed.',true)}finally{setPromoBusy(false)}
   };
 
   const handleTogglePromo = async (promo: PromotionBanner) => {
@@ -863,6 +837,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 <p className="text-xs text-slate-500">
                   {branch.phone} · {branch.city}
                 </p>
+                <div className="mt-3 space-y-1"><p className="text-xs text-slate-600">QR rotation {qrDetails[branch.id]?.period||'—'} · {qrDetails[branch.id]?'Expires '+new Date(qrDetails[branch.id].expiresAt).toLocaleString():'Loading'}</p>{isOwner&&<label className="text-xs">Refresh schedule <select disabled={qrBusy===branch.id} value={qrDetails[branch.id]?.period||'weekly'} onChange={e=>changeQr(branch,e.target.value as 'weekly'|'monthly')} className="rounded-lg border border-slate-300 p-2"><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>}{qrErrors[branch.id]&&<p className="text-xs text-red-700">{qrErrors[branch.id]}</p>}<p className="text-xs text-slate-500">Replace the printed counter QR at expiry.</p></div>
                 {branchQrMap[branch.id] && (
                   <div className="pt-3 flex flex-wrap gap-2">
                     <a
@@ -935,6 +910,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
                 className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
               />
             </div>
+            <div className="grid sm:grid-cols-2 gap-3"><label className="text-xs">Black &amp; white Windows printer queue<input value={newBranch.canonQueueName} onChange={e=>setNewBranch({...newBranch,canonQueueName:e.target.value})} className="w-full rounded-lg border border-slate-300 px-3 py-2.5" required/></label><label className="text-xs">Colour Windows printer queue<input value={newBranch.epsonQueueName} onChange={e=>setNewBranch({...newBranch,epsonQueueName:e.target.value})} className="w-full rounded-lg border border-slate-300 px-3 py-2.5" required/></label></div>
             <button
               type="submit"
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
@@ -1002,7 +978,7 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
         >
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <Megaphone className="w-4 h-4 text-blue-600" />
-            Add KB Smart Print Shop Promotion
+            Promotion Updates — Upload Media
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <input
@@ -1031,16 +1007,12 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
               className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm bg-white"
             >
               <option value="image">Promotional Image Banner</option>
-              <option value="video">Promotional Video URL</option>
+              <option value="video">Promotional Video</option>
               <option value="announcement">Text Service Announcement</option>
             </select>
-            <input
-              type="text"
-              placeholder="Image or MP4 Video URL"
-              value={newPromo.mediaUrl}
-              onChange={(e) => setNewPromo({ ...newPromo, mediaUrl: e.target.value })}
-              className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
-            />
+            {newPromo.mediaType!=='announcement'&&<label className="block text-sm">Upload JPG, PNG, WEBP, GIF, MP4 or WEBM (up to 25 MB)
+              <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm" className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" onChange={e=>{const f=e.target.files?.[0]||null;if(f&&f.size>25*1024*1024){e.target.value='';setPromoFile(null);onNotify('Media must be at most 25 MB.',true)}else setPromoFile(f)}} required/>
+            </label>}
             <input
               type="text"
               placeholder="Discount Code (optional, e.g. KB20)"
@@ -1063,10 +1035,10 @@ export const AdminConfigPanels: React.FC<AdminConfigPanelsProps> = ({
             />
           </div>
           <button
-            type="submit"
+            type="submit" disabled={promoBusy}
             className="rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
           >
-            Publish Shop Promotion
+            {promoBusy?'Uploading…':'Publish Shop Promotion'}
           </button>
         </form>
       </div>

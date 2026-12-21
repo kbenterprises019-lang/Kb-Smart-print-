@@ -161,6 +161,7 @@ export async function signSessionToken(
 ): Promise<string> {
   const full: SessionPayload = {
     ...payload,
+    iat: Date.now(),
     exp: Date.now() + SESSION_TTL_MS,
   };
   const encoded = base64UrlEncode(encoder.encode(JSON.stringify(full)));
@@ -204,8 +205,6 @@ export function generateOrderId(): string {
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, '0');
   const d = String(now.getUTCDate()).padStart(2, '0');
-  const rand = new Uint16Array(1);
-  crypto.getRandomValues(rand);
-  const suffix = 1000 + (rand[0] % 9000);
+  const suffix = randomHex(8).toUpperCase();
   return `KB-${y}${m}${d}-${suffix}`;
 }

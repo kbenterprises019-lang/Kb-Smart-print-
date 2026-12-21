@@ -29,6 +29,7 @@ import type {
 } from '../shared/types';
 import { apiUrl, getApiBaseUrl, safeReadJson } from '../utils/api';
 import { triggerBlobDownload } from '../utils/officeExporters';
+import { SecuritySettings } from './SecuritySettings';
 import { AdminConfigPanels } from './AdminConfigPanels';
 
 export type AdminTab =
@@ -39,7 +40,8 @@ export type AdminTab =
   | 'branches'
   | 'promotions'
   | 'staff'
-  | 'system';
+  | 'system'
+  | 'security';
 
 interface AdminDashboardProps {
   initialTab?: AdminTab;
@@ -145,7 +147,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Order filters & modal action inputs
   const [branchFilter, setBranchFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('pending');
+  const [forgotPassword,setForgotPassword]=useState(false);
+  const [quickAction,setQuickAction]=useState<string|null>(null);
+  const quickInFlight=useRef(false);
   const [orderSearch, setOrderSearch] = useState('');
   const [actionOrder, setActionOrder] = useState<{
     order: PrintOrder;
@@ -475,12 +480,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const quickOrderAction=async(order:PrintOrder,action:'approve-print'|'cancel')=>{
+    if(!token||quickInFlight.current)return;quickInFlight.current=true;setQuickAction(order.id);
+    try{const r=await fetch(apiUrl('/api/admin/orders/'+encodeURIComponent(order.id)+'/'+action),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(action==='approve-print'?{paymentConfirmed:true}:{})});const d=await safeReadJson<{error?:string;printStatus?:string}>(r);if(!r.ok)throw new Error(d.error||'Order action failed.');await loadOverview();notify(action==='cancel'?'Order cancelled. Check refunds for any received payment.':d.printStatus==='QUEUED_AGENT_OFFLINE'?'Approved — queued until branch PC connects.':'Approved — released to branch print queue.')}catch(e){notify(e instanceof Error?e.message:'Action failed.',true)}finally{quickInFlight.current=false;setQuickAction(null)}
+  };
+
   const filteredOrders = useMemo(() => {
     if (!overview) return [];
     const q = orderSearch.trim().toLowerCase();
     return overview.orders.filter((o) => {
       if (branchFilter !== 'all' && o.branchId !== branchFilter) return false;
-      if (statusFilter === 'pending-payment') {
+      if (statusFilter==='pending') {if(['COMPLETED','CANCELLED','REFUNDED'].includes(o.printStatus))return false;}
+      else if(statusFilter==='cancelled'){if(!['CANCELLED','REFUNDED'].includes(o.printStatus))return false;}
+      else if (statusFilter === 'pending-payment') {
         if (!['AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'].includes(o.paymentStatus)) return false;
       } else if (statusFilter !== 'all' && o.printStatus !== statusFilter && o.paymentStatus !== statusFilter) {
         return false;
@@ -573,6 +585,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // AUTH GATE (FIRST-RUN OWNER CLAIM OR STAFF LOGIN)
   // =========================================================================
   if (!token || !adminUser) {
+    if(forgotPassword)return <div className="mx-auto max-w-md px-4 py-10 space-y-3"><SecuritySettings onSignInAgain={()=>setForgotPassword(false)}/><button type="button" className="text-blue-700 text-sm font-semibold" onClick={()=>setForgotPassword(false)}>Back to sign in</button></div>;
     if (restoringDevice) return <div className="mx-auto max-w-md px-4 py-14 text-sm text-slate-600" role="status">Checking saved admin session…</div>;
     return (
       <div className="mx-auto max-w-md px-4 py-14">
@@ -658,6 +671,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   : 'Sign In to Admin Dashboard'}
             </button>
           </form>
+          {!needsFirstRunSetup&&<button type="button" onClick={()=>setForgotPassword(true)} className="text-sm font-semibold text-blue-700">Forgot password?</button>}
         </div>
       </div>
     );
@@ -668,9 +682,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'printers', label: 'PC & Printer Setup', icon: <Printer className="w-4 h-4" /> },
     { id: 'pricing', label: 'Printing Prices', icon: <IndianRupee className="w-4 h-4" /> },
     { id: 'reports', label: 'Customers & Reports', icon: <BarChart3 className="w-4 h-4" /> },
-    { id: 'branches', label: 'Branches & QR', icon: <Building2 className="w-4 h-4" /> },
-    { id: 'promotions', label: 'Promotions', icon: <Megaphone className="w-4 h-4" /> },
+    { id: 'branches', label: 'Branches & Printers', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'promotions', label: 'Promotion Updates', icon: <Megaphone className="w-4 h-4" /> },
     { id: 'staff', label: 'Staff Permissions', icon: <Users className="w-4 h-4" /> },
+    { id: 'security', label: 'Security / Account Settings', icon: <Lock className="w-4 h-4" /> },
     { id: 'system', label: 'UPI & Backups', icon: <DatabaseBackup className="w-4 h-4" /> },
   ];
 
@@ -801,13 +816,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </aside>
 
         <section className="lg:col-span-9 space-y-6 min-w-0">
+          {activeTab==='security'&&<SecuritySettings token={token} onSignInAgain={()=>{setTrustedPreference(false);logout('Password changed. Sign in again.')}}/>}
           {/* ORDERS & PRINT QUEUE TAB */}
           {activeTab === 'orders' && overview && (
             <div className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-slate-900">SoundPod payment confirmation</p>
-                  <p className="mt-1 text-xs text-slate-600">Hear the payment amount, find the order, match the successful transaction and UTR, then confirm to release printing. Orders refresh every 10 seconds.</p>
+                  <p className="mt-1 text-xs text-slate-600">Match the successful incoming payment to this Order ID before clicking Approve & Print. Do not approve unpaid orders or reuse a payment. Orders refresh every 10 seconds.</p>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
                   <button type="button" onClick={() => { setStatusFilter('pending-payment'); setOrderSearch(''); }} className="rounded-lg bg-blue-600 px-3 py-2 text-xs text-white font-semibold hover:bg-blue-700">Pending payments ({reportMetrics.pendingVerify})</button>
@@ -839,7 +855,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onChange={(e) => setStatusFilter(e.target.value)}
                   className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
                 >
-                  <option value="all">All Statuses</option>
+                  <option value="pending">Pending Orders</option><option value="cancelled">Cancelled Orders</option><option value="all">All Statuses</option>
                   <option value="pending-payment">All pending payments</option>
                   <option value="AWAITING_PAYMENT">Awaiting Payment</option>
                   <option value="SUBMITTED_PENDING_VERIFICATION">UTR Submitted (Verify)</option>
@@ -852,6 +868,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </select>
               </div>
 
+              <div role="group" aria-label="Order lifecycle" className="grid grid-cols-3 gap-2">{[['pending','Pending Orders'],['COMPLETED','Printed Orders'],['cancelled','Cancelled Orders']].map(([id,label])=><button key={id} type="button" onClick={()=>setStatusFilter(id)} className={`rounded-lg px-2 py-3 text-xs sm:text-sm font-semibold ${statusFilter===id?'bg-slate-900 text-white':'border bg-white text-slate-700'}`}>{label}</button>)}</div>
               {filteredOrders.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
                   No print orders match the current filter. Orders submitted by customers appear
@@ -931,23 +948,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                       {/* Admin Action Controls */}
                       <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {['AWAITING_PAYMENT', 'SUBMITTED_PENDING_VERIFICATION'].includes(order.paymentStatus) &&
-                          (adminUser.role === 'owner' || adminUser.role === 'manager') && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActionOrder({ order, mode: 'verify' });
-                                setActionInput1(order.payment.customerSubmittedUtr || '');
-                              }}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Confirm {formatINR(order.totalAmount)} &amp; Release Print
-                            </button>
-                          )}
-
+                        {['AWAITING_PAYMENT','SUBMITTED_PENDING_VERIFICATION'].includes(order.paymentStatus)&&order.printStatus==='AWAITING_PAYMENT'&&(adminUser.role==='owner'||adminUser.role==='manager')&&<button type="button" disabled={quickAction!==null} onClick={()=>quickOrderAction(order,'approve-print')} className="rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50" title="Click only after confirming the actual payment received.">Approve &amp; Print · {formatINR(order.totalAmount)}</button>}
+                        {['AWAITING_PAYMENT','QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus)&&!order.activeClaimToken&&order.printAttempts===0&&(adminUser.role==='owner'||adminUser.role==='manager')&&<button type="button" disabled={quickAction!==null} onClick={()=>quickOrderAction(order,'cancel')} className="rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700">Cancel Order</button>}
                         {order.paymentStatus === 'VERIFIED' &&
-                          order.printStatus !== 'COMPLETED' && (
+                          ['QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus) && !order.activeClaimToken && (
                             <button
                               type="button"
                               onClick={() => handleMarkCounterDone(order.id)}
@@ -957,7 +961,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </button>
                           )}
 
-                        {order.paymentStatus === 'VERIFIED' &&
+                        {order.paymentStatus === 'VERIFIED' && ['COMPLETED','FAILED'].includes(order.printStatus) &&
                           (adminUser.role === 'owner' || adminUser.role === 'manager') && (
                             <button
                               type="button"
@@ -972,7 +976,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </button>
                           )}
 
-                        {order.paymentStatus !== 'REFUNDED' &&
+                        {order.paymentStatus === 'VERIFIED' && order.printStatus!=='PRINTING' && !order.activeClaimToken &&
                           (adminUser.role === 'owner' || adminUser.role === 'manager') && (
                             <button
                               type="button"

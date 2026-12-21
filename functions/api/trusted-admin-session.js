@@ -1,6 +1,6 @@
 // First-party cookie endpoint. Only the production shop site can call this route.
 // No credential, cookie, or response is logged or placed in a URL.
-export async function onRequest({request}) {
+export async function onRequest({request,env}) {
   const origin='https://kb-smart-print.pages.dev';
   const here=new URL(request.url);
   const json=(body,status)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store, private'}});
@@ -11,7 +11,8 @@ export async function onRequest({request}) {
   const cookie=(request.headers.get('Cookie')||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-kb_admin_device='));
   if(cookie && request.method==='POST') headers.set('Cookie',cookie);
   try {
-    const upstream=await fetch('https://kb-smart-print-api.kbenterprises019.workers.dev/api/auth/trusted-session',{method:request.method,headers,body:request.method==='POST'?await request.text():undefined,redirect:'error'});
+    const send=env.KB_PRINT_API ? env.KB_PRINT_API.fetch.bind(env.KB_PRINT_API) : fetch;
+    const upstream=await send('https://kb-smart-print-api.kbenterprises019.workers.dev/api/auth/trusted-session',{method:request.method,headers,body:request.method==='POST'?await request.text():undefined,redirect:'error'});
     const output=new Headers({'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'});
     const issued=upstream.headers.get('Set-Cookie');
     if(issued?.startsWith('__Host-kb_admin_device='))output.set('Set-Cookie',issued);

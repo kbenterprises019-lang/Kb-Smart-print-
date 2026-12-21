@@ -138,7 +138,8 @@ export interface PrintJobAuditEntry {
 }
 
 export interface PrintOrder {
-  id: string; // e.g. KB-20261214-4829
+  id: string; // unique public order reference
+  customerCancelHash?: string;
   branchId: string;
   branchName: string;
   customerName: string;

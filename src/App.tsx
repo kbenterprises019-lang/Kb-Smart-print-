@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import { FileText, Info, Link2, Printer, RefreshCw, Search, Shield } from 'lucide-react';
 import type { AdminTab } from './components/AdminDashboard';
 import { CustomerPrintPortal } from './components/CustomerPrintPortal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   STATIC_FALLBACK_BOOTSTRAP,
@@ -36,6 +37,7 @@ export default function App() {
   const [showBackendForm, setShowBackendForm] = useState(false);
   const [backendUrlInput, setBackendUrlInput] = useState(() => getApiBaseUrl());
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const [qrWarning,setQrWarning]=useState('');
   const [trackingOrderId, setTrackingOrderId] = useState<string>('');
   const [incomingShareId, setIncomingShareId] = useState<string | null>(null);
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('orders');
@@ -77,7 +79,7 @@ export default function App() {
     // never change the current screen, replay a share, or reset the admin tab.
     if (!initialUrlApplied.current) {
       initialUrlApplied.current = true;
-      if (targetTab && ['orders', 'printers', 'pricing', 'reports', 'branches', 'promotions', 'staff', 'system'].includes(targetTab)) {
+      if (targetTab && ['orders', 'printers', 'pricing', 'reports', 'branches', 'promotions', 'staff', 'system', 'security'].includes(targetTab)) {
         setAdminInitialTab(targetTab as AdminTab);
       }
 
@@ -176,7 +178,7 @@ export default function App() {
     // Allow deep-linking a backend URL via ?api=https://kb-smart-print.yourname.workers.dev
     const params = new URLSearchParams(window.location.search);
     const apiParam = params.get('api');
-    if (apiParam && normalizeBackendUrl(apiParam)) {
+    if (apiParam && !['kb-smart-print.pages.dev','print.kbenterprisess.co.in'].includes(location.hostname) && normalizeBackendUrl(apiParam)) {
       try {
         const saved = setApiBaseUrl(apiParam);
         setBackendUrlInput(saved);
@@ -209,12 +211,23 @@ export default function App() {
     await fetchPublicBootstrap(true);
   };
 
+  useEffect(()=>{
+    const params=new URLSearchParams(location.search),qr=params.get('qr'),branch=params.get('branch');
+    if(!qr||!branch||!bootstrap||staticHostMode)return;
+    let active=true;
+    fetch(apiUrl('/api/public/branch-qr?branch='+encodeURIComponent(branch)+'&token='+encodeURIComponent(qr)),{cache:'no-store'})
+      .then(async r=>{const data=await safeReadJson<{valid?:boolean}>(r);if(active&&(!r.ok||!data.valid)){setQrWarning('This counter QR has expired. Please choose your branch below or scan its latest QR.');setSelectedBranchId('')}})
+      .catch(()=>{if(active)setQrWarning('Could not verify this counter QR. Choose your branch manually before ordering.')});
+    return()=>{active=false};
+  },[bootstrap,staticHostMode]);
   const handleSelectBranch = (branchId: string) => {
     setSelectedBranchId(branchId);
     const branch = bootstrap?.branches.find((b) => b.id === branchId);
     if (branch) {
       const url = new URL(window.location.href);
       url.searchParams.set('branch', branch.code);
+      url.searchParams.delete('qr');
+      setQrWarning('');
       window.history.replaceState({}, '', url.toString());
     }
   };
@@ -223,12 +236,12 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 pb-16 md:pb-0">
       {/* Top Bar Contract: Exactly 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8 h-14 md:h-16">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 md:gap-5 px-3 sm:px-6 lg:px-8 h-14 md:h-16">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => navigateView('print')}
-            className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
           >
             KB Smart Print
           </button>
@@ -282,11 +295,12 @@ export default function App() {
           </nav>
 
           {/* Zone 3: 1 Primary Action */}
-          <div className="shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact label="Install App" />
             <button
               type="button"
               onClick={() => navigateView(view === 'print' ? 'track' : 'print')}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              className="hidden sm:inline-flex rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
             >
               {view === 'print' ? 'Track Order' : 'Print Files'}
             </button>
@@ -375,6 +389,7 @@ export default function App() {
           </div>
         )}
 
+        {qrWarning&&<div role="alert" className="mx-auto max-w-7xl rounded-lg bg-amber-50 text-amber-900 px-4 py-3">{qrWarning}</div>}
         {!bootstrap ? (
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 space-y-4">
             <div className="h-8 w-64 rounded-lg bg-slate-200 animate-pulse" />
@@ -399,7 +414,7 @@ export default function App() {
                 onPendingUploadsChange={updatePendingPrintUploads}
                 onOpenFreeTools={() => navigateView('tools')}
                 onOrderCreatedNavigateTrack={(orderId) => {
-                  if (navigateView('track')) setTrackingOrderId(orderId);
+                  if (navigateView('track')) {setTrackingOrderId(orderId);const url=new URL(location.href);url.searchParams.set('order',orderId);history.replaceState(history.state,'',url.toString());}
                 }}
               />
             )}

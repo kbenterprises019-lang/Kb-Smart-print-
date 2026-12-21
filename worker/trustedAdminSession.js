@@ -26,6 +26,7 @@ export function wrapTrustedAdminFetch(originalFetch, deps) {
   };
   async function profile(env, staffId, username) {
     if (staffId === 'env-owner') {
+      if(deps.sessionCurrent && !await deps.sessionCurrent(env,{staffId:'env-owner',username,role:'owner',branchIds:['*']}))return null;
       const pass = (env.ADMIN_PASSCODE||'').trim();
       if (!pass || !['owner','admin'].includes(username)) return null;
       const admin = {id:'env-owner', username, fullName:'KB Smart Print Owner',role:'owner',branchIds:['*'],isActive:true,createdAt:'',lastLoginAt:null};
@@ -63,9 +64,9 @@ export function wrapTrustedAdminFetch(originalFetch, deps) {
     if (url.pathname===route) {
       if (request.headers.get('Origin')!==origin || request.headers.get('X-KB-Admin-Session')!=='1')
         return response({error:'Trusted-device endpoint requires the shop website.'},403);
-      if (request.method==='GET') return response({supported:Boolean((env.SESSION_SECRET||'').trim())});
+      if (request.method==='GET') return response({supported:(env.SESSION_SECRET||'').trim().length>=16});
       if (request.method!=='POST') return response({error:'Method not allowed.'},405);
-      if (!(env.SESSION_SECRET||'').trim()) return response({error:'Trusted-device login is not available.'},503);
+      if ((env.SESSION_SECRET||'').trim().length<16) return response({error:'Trusted-device login is not available.'},503);
       try {
         const body=await request.json();
         const old=readCookie(request);

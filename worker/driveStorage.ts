@@ -457,7 +457,8 @@ export async function streamCustomerDriveToShopDrive(
  */
 export async function downloadFileFromDrive(
   env: WorkerEnv,
-  driveFileId: string
+  driveFileId: string,
+  range?: string
 ): Promise<Response> {
   if (!VALID_DRIVE_FILE_ID.test(driveFileId)) {
     throw new Error('Invalid stored Google Drive file ID.');
@@ -466,10 +467,10 @@ export async function downloadFileFromDrive(
   const res = await fetch(
     `${DRIVE_API_BASE}/${encodeURIComponent(driveFileId)}?alt=media&supportsAllDrives=true`,
     {
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}`, ...(range ? { Range: range } : {}) },
     }
   );
-  if (!res.ok) {
+  if (!res.ok && res.status !== 416) {
     throw new Error(`Could not retrieve stored file from Google Drive (HTTP ${res.status}).`);
   }
   return res;

@@ -1,0 +1,13 @@
+# Existing production API; deploy only the fingerprint-verified private build.
+name = "kb-smart-print-api"
+main = "build/private-worker/index.js"
+compatibility_date = "2025-05-01"
+no_bundle = true
+keep_vars = true
+[[d1_databases]]
+binding = "DB"
+database_name = "kb-smart-print-db"
+database_id = "03abcfd8-23d5-4191-b025-5a79e614db8b"
+migrations_dir = "migrations"
+[triggers]
+crons = ["0 * * * *"]

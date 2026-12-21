@@ -11,6 +11,7 @@ import {
 import QRCode from 'qrcode';
 import { formatINR } from '../shared/pricing';
 import type { PrintOrder } from '../shared/types';
+import { getCancellationKey } from '../utils/orderAccess';
 import { apiUrl, safeReadJson } from '../utils/api';
 
 interface OrderTrackingViewProps {
@@ -25,20 +26,17 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
   const [pickupQr, setPickupQr] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [utrValue, setUtrValue] = useState('');
-  const [utrFeedback, setUtrFeedback] = useState<string | null>(null);
+  const [cancelBusy,setCancelBusy]=useState<string|null>(null);
+  const [activeQuery,setActiveQuery]=useState('');
 
   const runSearch = async (searchStr: string) => {
     const trimmed = searchStr.trim();
     if (!trimmed) return;
     setLoading(true);
     setError(null);
-    setUtrFeedback(null);
+    setActiveQuery(trimmed);
     try {
-      const isOrderId = trimmed.toUpperCase().startsWith('KB-');
-      const param = isOrderId
-        ? `orderId=${encodeURIComponent(trimmed.toUpperCase())}`
-        : `phone=${encodeURIComponent(trimmed)}`;
+      const param = `orderId=${encodeURIComponent(trimmed.toUpperCase())}`;
       const res = await fetch(apiUrl(`/api/orders/track?${param}`));
       const data = await safeReadJson<{ orders?: PrintOrder[]; upiUri?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'No matching orders found.');
@@ -77,25 +75,18 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
       .catch(() => setPickupQr(''));
   }, [orders]);
 
-  const handleSubmitUtr = async (orderId: string) => {
-    setUtrFeedback(null);
-    try {
-      const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/submit-utr`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ utr: utrValue }),
-      });
-      const data = await safeReadJson<{ message?: string; error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Could not submit UTR.');
-      setUtrFeedback(data.message || 'UTR submitted.');
-      setUtrValue('');
-      runSearch(orderId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit UTR.');
-    }
+  useEffect(()=>{
+    if(!activeQuery)return;
+    const timer=setInterval(async()=>{try{const r=await fetch(apiUrl('/api/orders/track?orderId='+encodeURIComponent(activeQuery.toUpperCase())),{cache:'no-store'});const d=await safeReadJson<{orders?:PrintOrder[];upiUri?:string}>(r);if(r.ok){setOrders(d.orders||[]);setUpiUri(d.upiUri||'')}else if(r.status===404){setOrders([]);setError('This order has expired or was removed.')}}catch{/* retain last known status */}},10000);
+    return()=>clearInterval(timer)
+  },[activeQuery]);
+  const cancelOrder=async(order:PrintOrder)=>{
+    const cancelKey=getCancellationKey(order.id);if(!cancelKey||cancelBusy)return;
+    setCancelBusy(order.id);setError(null);
+    try{const r=await fetch(apiUrl('/api/orders/'+encodeURIComponent(order.id)+'/cancel'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cancelKey})});const d=await safeReadJson<{error?:string}>(r);if(!r.ok)throw new Error(d.error||'Cancellation failed.');await runSearch(order.id)}catch(e){setError(e instanceof Error?e.message:'Cancellation failed.')}finally{setCancelBusy(null)}
   };
-
   const getStatusLabel = (order: PrintOrder) => {
+    if(order.printStatus==='CANCELLED')return order.paymentStatus==='VERIFIED'?'Cancelled — contact shop about refund':'Cancelled';
     if (order.paymentStatus === 'REFUNDED') return 'Refunded';
     if (order.paymentStatus === 'AWAITING_PAYMENT') return 'Awaiting UPI Payment';
     if (order.paymentStatus === 'SUBMITTED_PENDING_VERIFICATION')
@@ -116,7 +107,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
           Track Your Print Order
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Enter your unique Order ID (e.g. KB-20261214-1234) to view live payment verification and
+          Enter your unique Order ID (e.g. KB-20261221-8B2E5A1C9D4F6073) to view live payment verification and
           printer queue progress.
         </p>
       </div>
@@ -134,7 +125,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Enter Order ID (e.g. KB-20261214-1234)"
+            placeholder="Enter Order ID (e.g. KB-20261221-8B2E5A1C9D4F6073)"
             className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 py-3 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
           />
         </div>
@@ -150,12 +141,6 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
-        </div>
-      )}
-
-      {utrFeedback && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {utrFeedback}
         </div>
       )}
 
@@ -224,9 +209,9 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
                   />
                   <span>
                     {order.paymentStatus === 'VERIFIED'
-                      ? `Verified (UTR ${order.payment.verifiedBankUtr})`
+                      ? `Verified`
                       : order.paymentStatus === 'SUBMITTED_PENDING_VERIFICATION'
-                        ? `Pending Bank Check (UTR ${order.payment.customerSubmittedUtr})`
+                        ? `Pending Bank Check`
                         : 'Not Yet Paid'}
                   </span>
                 </p>
@@ -241,29 +226,15 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
             </div>
 
             {/* Complete Payment / Submit UTR if unpaid */}
-            {(order.paymentStatus === 'AWAITING_PAYMENT' ||
+            {order.printStatus!=='CANCELLED' && (order.paymentStatus === 'AWAITING_PAYMENT' ||
               order.paymentStatus === 'SUBMITTED_PENDING_VERIFICATION') && (
               <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="space-y-2 flex-1 w-full">
                   <p className="text-xs font-semibold text-slate-900">
                     UPI VPA: <span className="font-mono">{order.payment.upiVpa}</span>
                   </p>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={utrValue}
-                      onChange={(e) => setUtrValue(e.target.value)}
-                      placeholder="Enter UPI UTR / Transaction Reference"
-                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleSubmitUtr(order.id)}
-                      className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
-                    >
-                      Submit UTR
-                    </button>
-                  </div>
+                  <p className="text-sm">Pay once. No UTR is needed. The shop will verify receipt.</p>
+                  {upiUri&&<a href={upiUri} className="inline-flex rounded-lg bg-blue-600 text-white px-3 py-2 text-sm">Pay with UPI</a>}
                 </div>
                 {upiQr && (
                   <img
@@ -275,6 +246,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ initialOrd
               </div>
             )}
 
+            {getCancellationKey(order.id)&&['AWAITING_PAYMENT','QUEUED','QUEUED_AGENT_OFFLINE','FAILED'].includes(order.printStatus)&&order.printAttempts===0&&<div className="flex items-center justify-between gap-3"><p className="text-xs text-slate-600">Cancel before printing starts. For paid orders, contact the shop about your refund.</p><button type="button" disabled={cancelBusy!==null} onClick={()=>cancelOrder(order)} className="rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">Cancel Order</button></div>}
             {/* Itemized Documents Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse tabular-nums">

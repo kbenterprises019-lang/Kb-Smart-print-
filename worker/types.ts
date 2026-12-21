@@ -26,6 +26,9 @@ export interface WorkerEnv {
   DB: D1Database;
   ASSETS?: AssetsFetcher;
   APP_URL?: string;
+  KB_LIVE_PRINTING?: string;
+  KB_LIVE_BRANCH_IDS?: string;
+  KB_PC_INSTALLER_APPROVED?: string;
   ALLOWED_ORIGINS?: string;
   SESSION_SECRET?: string;
   ADMIN_PASSCODE?: string;
@@ -53,6 +56,7 @@ export interface SessionPayload {
   role: StaffRole;
   branchIds: string[];
   exp: number;
+  iat?: number;
 }
 
 export interface StagedUploadRow {
