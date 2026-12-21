@@ -456,6 +456,8 @@ export default function App() {
             <button type="button" onClick={() => navigateView('tools')} className="hover:text-slate-900">
               Free Tools
             </button>
+            <a href="/privacy.html" className="hover:text-slate-900">Privacy Policy</a>
+            <a href="/terms.html" className="hover:text-slate-900">Terms of Service</a>
             <button type="button" onClick={() => navigateView('track')} className="hover:text-slate-900">
               Track Order
             </button>
