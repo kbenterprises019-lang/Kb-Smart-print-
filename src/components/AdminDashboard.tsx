@@ -58,7 +58,23 @@ interface OverviewData {
 }
 
 const ADMIN_SESSION_KEY = 'kb_smart_print_admin_session_v1';
-type AdminSession = { token: string; admin: StaffMember; apiBase: string };
+type AdminSession = { token: string; admin: StaffMember; apiBase: string; remembered?: boolean };
+const ADMIN_LOGOUT_EVENT = 'kb_smart_print_admin_logout';
+const TRUSTED_PREF = 'kb_smart_print_trusted_device';
+const hasTrustedPreference = () => { try { return window.localStorage.getItem(TRUSTED_PREF)==='yes'; } catch { return false; } };
+function setTrustedPreference(enabled: boolean) { try { if (enabled) window.localStorage.setItem(TRUSTED_PREF,'yes'); else window.localStorage.removeItem(TRUSTED_PREF); } catch { /* storage may be unavailable */ } }
+const TRUSTED_SESSION_URL = '/api/trusted-admin-session';
+const isShopWebsite = () => window.location.origin === 'https://kb-smart-print.pages.dev';
+type TrustedSessionResult = { token?: string; admin?: StaffMember; remembered?: boolean; error?: string; ok?: boolean };
+async function trustedSessionAction(body: Record<string, string>): Promise<{res: Response; data: TrustedSessionResult}> {
+  const res = await fetch(TRUSTED_SESSION_URL, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    signal: AbortSignal.timeout(20_000),
+    headers: { 'Content-Type': 'application/json', 'X-KB-Admin-Session': '1' },
+    body: JSON.stringify(body),
+  });
+  return {res, data: await safeReadJson<TrustedSessionResult>(res)};
+}
 
 function clearSavedAdminSession() {
   try { window.sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch { /* storage may be unavailable */ }
@@ -80,12 +96,12 @@ function readSavedAdminSession(): AdminSession | null {
   return null;
 }
 
-function saveAdminSession(token: string, admin: StaffMember) {
+function saveAdminSession(token: string, admin: StaffMember, remembered = false) {
   // Store only the server-issued session and public staff fields in this tab,
   // never the password. The server checks the token's signature and expiry.
   const { id, username, fullName, role, branchIds, isActive, createdAt, lastLoginAt } = admin;
   try {
-    const session: AdminSession = { token, admin: { id, username, fullName, role, branchIds, isActive, createdAt, lastLoginAt }, apiBase: getApiBaseUrl() };
+    const session: AdminSession = { token, admin: { id, username, fullName, role, branchIds, isActive, createdAt, lastLoginAt }, apiBase: getApiBaseUrl(), remembered };
     window.sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
   } catch { /* the current in-memory login still works */ }
 }
@@ -98,6 +114,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [token, setToken] = useState<string | null>(restoredSession?.token ?? null);
   const [adminUser, setAdminUser] = useState<StaffMember | null>(restoredSession?.admin ?? null);
   const sessionToken = useRef(token);
+  const rememberedRef = useRef(Boolean(restoredSession?.remembered));
+  const [remembered, setRemembered] = useState(Boolean(restoredSession?.remembered));
+  const [rememberAvailable, setRememberAvailable] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(false);
+  const [restoringDevice, setRestoringDevice] = useState(isShopWebsite() && !restoredSession && hasTrustedPreference());
+  const [logoutBusy, setLogoutBusy] = useState(false);
   const mounted = useRef(false);
   const overviewFetching = useRef(false);
   const overviewRequest = useRef<AbortController | null>(null);
@@ -161,6 +183,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const logout = useCallback((message: string | null = null) => {
     sessionToken.current = null;
+    rememberedRef.current = false;
+    setRemembered(false);
+    setTrustedPreference(false);
     overviewRequest.current?.abort();
     overviewRequest.current = null;
     overviewFetching.current = false;
@@ -178,16 +203,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setActionInput2('');
   }, []);
 
-  const startSession = (nextToken: string, nextAdmin: StaffMember) => {
+  const startSession = useCallback((nextToken: string, nextAdmin: StaffMember, remember = false) => {
     if (!mounted.current) return;
     sessionToken.current = nextToken;
-    saveAdminSession(nextToken, nextAdmin);
+    rememberedRef.current = remember;
+    setRemembered(remember);
+    setTrustedPreference(remember);
+    saveAdminSession(nextToken, nextAdmin, remember);
     setToken(nextToken);
     setAdminUser(nextAdmin);
     setOverview(null);
     setOverviewError(null);
     setPassword('');
     setNeedsFirstRunSetup(false);
+  }, []);
+
+  // Only the first-party production website can restore a trusted device.
+  useEffect(() => {
+    if (!isShopWebsite()) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const status = await fetch(TRUSTED_SESSION_URL, { cache: 'no-store', credentials: 'same-origin', headers: { 'X-KB-Admin-Session': '1' }, signal: AbortSignal.timeout(12_000) });
+        const supported = status.ok && (await safeReadJson<{supported?: boolean}>(status)).supported === true;
+        if (cancelled || !mounted.current) return;
+        setRememberAvailable(supported);
+        if (supported && !sessionToken.current && hasTrustedPreference()) {
+          const {res,data} = await trustedSessionAction({action:'restore'});
+          if (!cancelled && mounted.current && !sessionToken.current && res.ok && data.token && data.admin && data.remembered) {
+            startSession(data.token,data.admin,true);
+          } else if (!cancelled && (res.status === 401 || res.status === 403)) setTrustedPreference(false);
+        }
+      } catch { /* normal sign-in remains available even if trusted login is unavailable */ }
+      finally { if (!cancelled && mounted.current) setRestoringDevice(false); }
+    })();
+    return () => { cancelled = true; };
+  }, [startSession]);
+
+  useEffect(() => {
+    const listener = (event: StorageEvent) => {
+      if (event.key === ADMIN_LOGOUT_EVENT) logout('You signed out in another tab.');
+    };
+    window.addEventListener('storage',listener);
+    return () => window.removeEventListener('storage',listener);
+  }, [logout]);
+
+  const handleLogout = async () => {
+    if (logoutBusy) return;
+    setLogoutBusy(true);
+    try {
+      if (isShopWebsite() && (rememberedRef.current || hasTrustedPreference())) {
+        const {res,data} = await trustedSessionAction({action:'logout'});
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Could not securely sign out. Please retry.');
+      }
+      logout();
+      try { window.localStorage.setItem(ADMIN_LOGOUT_EVENT, String(Date.now())); } catch { /* no sensitive data is stored here */ }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Logout failed. Please retry.';
+      notify(message, true);
+      if (!overview) setOverviewError(message);
+    } finally { setLogoutBusy(false); }
   };
 
   const loadOverview = useCallback(async () => {
@@ -206,6 +281,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
       if (!mounted.current || sessionToken.current !== token || overviewRequest.current !== controller) return;
       if (res.status === 401 || res.status === 403) {
+        if (res.status === 401 && rememberedRef.current && isShopWebsite()) {
+          const restored = await trustedSessionAction({action:'restore'});
+          if (!mounted.current || sessionToken.current !== token || overviewRequest.current !== controller) return;
+          if (restored.res.ok && restored.data.token && restored.data.admin && restored.data.remembered) {
+            startSession(restored.data.token, restored.data.admin, true);
+            return;
+          }
+          if (restored.res.status !== 401 && restored.res.status !== 403) throw new Error(restored.data.error || 'Trusted session temporarily unavailable. Please retry.');
+        }
         logout('Your session has expired or access has changed. Please sign in again.');
         return;
       }
@@ -231,7 +315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setLoadingOverview(false);
       }
     }
-  }, [token, logout, onPublicDataChanged]);
+  }, [token, logout, onPublicDataChanged, startSession]);
 
   useEffect(() => {
     if (token) loadOverview();
@@ -275,6 +359,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setAuthBusy(true);
     setAuthError(null);
     try {
+      if (rememberDevice && rememberAvailable) {
+        const {res, data} = await trustedSessionAction({action:'login', username, password});
+        if (!res.ok || !data.token || !data.admin || !data.remembered) throw new Error(data.error || 'Trusted-device sign-in failed. Please retry.');
+        startSession(data.token, data.admin, true);
+        return;
+      }
+      // Switching back to normal login must revoke any still-active remembered device.
+      if (rememberAvailable && hasTrustedPreference()) {
+        const ended = await trustedSessionAction({action:'logout'});
+        if (!ended.res.ok || !ended.data.ok) throw new Error(ended.data.error || 'Please retry to end the previous trusted session.');
+        setTrustedPreference(false);
+      }
       const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         signal: AbortSignal.timeout(20_000),
@@ -477,6 +573,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // AUTH GATE (FIRST-RUN OWNER CLAIM OR STAFF LOGIN)
   // =========================================================================
   if (!token || !adminUser) {
+    if (restoringDevice) return <div className="mx-auto max-w-md px-4 py-14 text-sm text-slate-600" role="status">Checking saved admin session…</div>;
     return (
       <div className="mx-auto max-w-md px-4 py-14">
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs space-y-6">
@@ -541,7 +638,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               />
             </div>
 
-            {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
+            {!needsFirstRunSetup && rememberAvailable && (
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-700" checked={rememberDevice} onChange={e => setRememberDevice(e.target.checked)} />
+                <span className="text-xs text-slate-600"><strong className="block text-slate-900 text-sm">Keep me signed in for 30 days</strong>Use only on your own trusted shop PC. Logout ends this saved session.</span>
+              </label>
+            )}
+            {authError && <p role="alert" className="text-xs font-medium text-red-600">{authError}</p>}
 
             <button
               type="submit"
@@ -578,7 +681,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div>
           <p className="text-xs text-slate-500">
             Signed in as <strong className="text-slate-800">{adminUser.fullName}</strong> · Role:{' '}
-            <span className="capitalize font-medium">{adminUser.role}</span>
+            <span className="capitalize font-medium">{adminUser.role}</span>{remembered && <span className="ml-2 text-emerald-700 font-semibold">Trusted PC · 30-day session</span>}
           </p>
           <h1 className="mt-0.5 text-2xl font-bold tracking-tight text-slate-900">
             Central Owner &amp; Operations Dashboard
@@ -597,11 +700,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => logout()}
+            onClick={handleLogout}
+            disabled={logoutBusy}
             className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 min-h-[40px]"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Logout
+            {logoutBusy ? 'Logging out…' : 'Logout'}
           </button>
         </div>
       </div>
