@@ -50,6 +50,21 @@ claim.printStatus='PRINTING';claim.printAttempts=1;claim.activeClaimToken='claim
 assert.equal(await atomicClaimOrder(db,claim,'claim'),true);
 stale.printStatus='CANCELLED';await assert.rejects(saveOrder(db,stale));
 assert.equal((await call('/api/orders/'+second.id+'/cancel',{cancelKey})).status,409);
+const agentKey=sql.prepare("SELECT agent_key FROM branches WHERE id=?").get(qr.body.branchId).agent_key;
+const renew=async(claimToken,key=agentKey)=>{const r=await worker.fetch(new Request('https://unit.test/api/agent/jobs/'+second.id+'/renew',{method:'POST',headers:{'Content-Type':'application/json','X-Agent-Key':key,'X-Branch-Id':qr.body.branchId},body:JSON.stringify({claimToken})}),env,{waitUntil(){}});return {status:r.status,body:await r.json()}};
+assert.equal((await renew('claim','wrong-key')).status,403);
+assert.equal((await renew('wrong-claim')).status,403);
+const renewed=await renew('claim');assert.equal(renewed.status,200,JSON.stringify(renewed.body));assert.equal(renewed.body.ok,true);
+const current=await findOrderById(db,second.id);assert.equal(current.printAttempts,1);assert.equal(current.activeClaimToken,'claim');
+current.claimedAt=new Date(Date.now()-6*60000).toISOString();await saveOrder(db,current);
+assert.equal((await renew('claim')).status,409);
+const manual=await orderFixture();const manualOrder=await findOrderById(db,manual.id);manualOrder.paymentStatus='VERIFIED';manualOrder.printStatus='QUEUED';await saveOrder(db,manualOrder);
+const counter=body=>call('/api/admin/orders/'+manual.id+'/mark-counter-completed',body,token);
+assert.equal((await counter({physicalOutputConfirmed:true})).status,409);
+manualOrder.printStatus='FAILED';await saveOrder(db,manualOrder);
+assert.equal((await counter({})).status,409);
+assert.equal((await counter({physicalOutputConfirmed:true})).status,200);
+
 const old=await orderFixture('COMPLETED',49*3600000),recent=await orderFixture('CANCELLED',47*3600000);
 const staleOld=await findOrderById(db,old.id);
 assert.equal((await cleanupTerminalOrders(env)).deletedOrders,1);
