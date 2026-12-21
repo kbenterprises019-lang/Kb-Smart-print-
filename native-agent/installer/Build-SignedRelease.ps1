@@ -65,7 +65,9 @@ try {
     Copy-Item (Join-Path $root 'THIRD-PARTY-PDFsharp.txt') $notices -Force
     # Inno Setup signs the installer, uninstaller and temporary setup images during compilation.
     $signCommand = '-SKBPublisher=$q' + $signTool + '$q sign /sha1 ' + $CertificateThumbprint + ' /fd SHA256 /tr ' + $TimestampUrl + ' /td SHA256 $f'
-    & $iscc $signCommand (Join-Path $PSScriptRoot 'KB-Smart-Print-Production.iss')
+    # Include only the public code-signing certificate, for one explicit Windows-user approval.
+    Export-Certificate -Cert $cert -FilePath (Join-Path $payload 'KB-Smart-Print-Private-Publisher.cer') | Out-Null
+    & $iscc $signCommand "/DKB_RELEASE_PUBLISHER_THUMBPRINT=$CertificateThumbprint" "/DKB_RELEASE_PUBLISHER_SHA256=$pin" (Join-Path $PSScriptRoot 'KB-Smart-Print-Production.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Signed installer packaging failed' }
     Verify-SignedFile $setup
     $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
