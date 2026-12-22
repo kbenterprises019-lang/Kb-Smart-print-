@@ -1,3 +1,4 @@
+import { handleMobileCustomer } from './mobileCustomer.ts';
 import { nativeReleaseEnabled, nativeClaimAllowed } from './nativeRelease.ts';
 import { pcInstallerStatus, verifiedInstaller } from './pcInstaller.ts';
 import { cleanupTerminalOrders, canCancel, digest, ensureProductionSchema, handleProductionFeature, sessionCurrent, validateBranchQr } from './productionFeatures.ts';
@@ -336,6 +337,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   };
 
   await ensureSeeded(env.DB, env);
+  const mobileResponse = await handleMobileCustomer(request, env, handleApiRequest);
+  if (mobileResponse) return withCors(mobileResponse);
   const productionResponse=await handleProductionFeature(request,env,requireAdmin);
   if(productionResponse) return withCors(productionResponse);
 

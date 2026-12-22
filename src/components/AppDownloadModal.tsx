@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, MessageCircle, QrCode, Smartphone, Wrench, X } from 'lucide-react';
 import QRCode from 'qrcode';
-import { STANDALONE_APP_RELEASE_URL, STANDALONE_APP_REPOSITORY_URL } from '../utils/standaloneApp';
+import { STANDALONE_APP_RELEASE_URL } from '../utils/standaloneApp';
 
 interface AppDownloadModalProps {
   onClose: () => void;
@@ -44,15 +44,11 @@ export const AppDownloadModal: React.FC<AppDownloadModalProps> = ({ onClose, onO
         <div className="p-6 max-h-[80vh] overflow-y-auto">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
             <div className="md:col-span-8 space-y-3">
-              <a href={STANDALONE_APP_RELEASE_URL} target="_blank" rel="noopener noreferrer"
+              <a href={STANDALONE_APP_RELEASE_URL} download="KB-Smart-Print.apk"
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 transition-colors min-h-[46px]">
-                <Download className="w-4 h-4" /> Download Latest Release
+                <Download className="w-4 h-4" /> Download Android APK
               </a>
-              <p className="text-xs text-slate-600">Open the GitHub release and choose an available download for your device.</p>
-              <a href={STANDALONE_APP_REPOSITORY_URL} target="_blank" rel="noopener noreferrer"
-                className="inline-flex min-h-[40px] items-center text-xs font-semibold text-blue-700 hover:underline">
-                View app repository
-              </a>
+              <p className="text-xs text-slate-600">Android only. Download the standalone APK directly.</p>
               <div className="flex flex-wrap gap-2.5">
                 <a href={whatsappShareLink} target="_blank" rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 min-h-[40px]">
@@ -70,7 +66,7 @@ export const AppDownloadModal: React.FC<AppDownloadModalProps> = ({ onClose, onO
               </div>
               {qrDataUrl && <img src={qrDataUrl} alt="QR code for the latest KB Smart Print App release"
                 className="mt-2.5 w-36 h-36 rounded-lg border border-slate-200 bg-white p-1.5" />}
-              <p className="mt-2 text-[11px] text-slate-500">Scan to open the release page.</p>
+              <p className="mt-2 text-[11px] text-slate-500">Scan to download the APK.</p>
             </div>
           </div>
         </div>

@@ -1,2 +1,2 @@
-export const STANDALONE_APP_REPOSITORY_URL = 'https://github.com/kbenterprises019-lang/kb-smart-print-app';
-export const STANDALONE_APP_RELEASE_URL = `${STANDALONE_APP_REPOSITORY_URL}/releases/latest`;
+export const STANDALONE_APP_RELEASE_URL = 'https://kb-smart-print.pages.dev/downloads/KB-Smart-Print.apk';
+export const ANDROID_APK_FILENAME = 'KB-Smart-Print.apk';

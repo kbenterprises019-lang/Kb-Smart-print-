@@ -1916,7 +1916,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
                 KB Smart Print App
               </h2>
               <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                Open the latest release of our standalone app and choose an available download for your device.
+                Download the standalone Android app directly.
               </p>
             </div>
           </div>
@@ -1924,8 +1924,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           <div className="flex flex-wrap items-center gap-2.5">
             <a
               href={STANDALONE_APP_RELEASE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
+              download="KB-Smart-Print.apk"
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors min-h-[40px]"
             >
               <Download className="w-4 h-4" />
