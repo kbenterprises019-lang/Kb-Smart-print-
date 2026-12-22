@@ -115,7 +115,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          navigateFallbackDenylist: [/^\/api\//, /^\/share-target/, /^\/(?:privacy|terms)\.html$/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/downloads\//, /^\/share-target/, /^\/(?:privacy|terms)\.html$/],
           runtimeCaching: [
             {
               urlPattern: /\/api\//i,

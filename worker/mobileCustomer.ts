@@ -1,3 +1,4 @@
+import { PDFDocument } from 'pdf-lib';
 import type { WorkerEnv } from './types.ts';
 import { hashPassword, verifyPassword, randomHex } from './crypto.ts';
 import { uploadSmallFileToDrive, downloadFileFromDrive, deleteFileFromDrive } from './driveStorage.ts';
@@ -79,7 +80,13 @@ export async function handleMobileCustomer(req:Request, env:WorkerEnv, existing:
       if(!(file instanceof File)||form.getAll('files').length!==1||!validUpload(file)||!await actualFileType(file))return json({error:'Select one supported PDF or image up to 10 MB.'},400);
       const metadata=JSON.parse(String(form.get('metadata')||'{}')) as Record<string,unknown>;
       const items=metadata.items as Array<Record<string,unknown>>|undefined;
-      if(!Array.isArray(items)||items.length!==1||items[0].stagedUploadId)return json({error:'Invalid document settings.'},400);
+      if(!Array.isArray(items)||items.length!==1||items[0].stagedUploadId||!items[0].settings)return json({error:'Invalid document settings.'},400);
+      // Do not let a modified mobile client understate the number of PDF pages.
+      try {
+        const pages=file.type==='application/pdf'?(await PDFDocument.load(await file.arrayBuffer())).getPageCount():1;
+        if(pages<1||pages>2000)return json({error:'PDF exceeds 2,000 pages.'},400);
+        items[0].totalPages=pages;
+      } catch { return json({error:'PDF cannot be read. Encrypted or malformed PDFs are not accepted for printing.'},400); }
       const existingOrder=await env.DB.prepare('SELECT order_id FROM kb_mobile_orders WHERE user_id=? AND request_id=?').bind(user.id,requestId).first<{order_id:string|null}>();
       if(existingOrder?.order_id){url.pathname='/api/orders/track';url.searchParams.set('orderId',existingOrder.order_id);return existing(new Request(url),env)}
       if(existingOrder)return json({error:'An earlier submission is unresolved. Do not pay or resubmit until reviewed.'},409);
