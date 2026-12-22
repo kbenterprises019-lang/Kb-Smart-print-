@@ -1,4 +1,4 @@
-#define AppVersion "2.0.3"
+#define AppVersion "2.0.4"
 #ifdef KB_PACKAGING_CHECK
   #define PayloadDir "..\bin\ProductionCheck"
   #define OutputName "KB-Smart-Print-UNSIGNED-INTERNAL-CHECK"
@@ -83,6 +83,22 @@ begin
   if Result then Result := ApprovePublisher();
 #endif
 end;
+#ifndef KB_PACKAGING_CHECK
+#ifndef KB_PRIVATE_SIGNING_CHECK
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExitCode: Integer;
+  Agent: String;
+begin
+  if (CurStep <> ssPostInstall) or WizardSilent then exit;
+  Agent := ExpandConstant('{app}\KB-Smart-Print.exe');
+  if not Exec(Agent, '--register-background', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
+    MsgBox('KB Smart Print installed, but Windows automatic recovery could not be registered. The startup shortcut remains as a fallback. No security settings were changed.', mbInformation, MB_OK);
+    Exec(Agent, '--background', '', SW_HIDE, ewNoWait, ExitCode);
+  end;
+end;
+#endif
+#endif
 [Files]
 #ifdef KB_RELEASE_PUBLISHER_THUMBPRINT
 Source: "{#PayloadDir}\KB-Smart-Print-Private-Publisher.cer"; Flags: dontcopy
@@ -96,7 +112,7 @@ Type: files; Name: "{userstartup}\KB Smart Print PC Readiness.lnk"
 [Icons]
 Name: "{userprograms}\KB Smart Print"; Filename: "{app}\KB-Smart-Print.exe"
 Name: "{userstartup}\KB Smart Print"; Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--background"
-[Run]
-Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--background"; Flags: nowait skipifsilent
+[UninstallRun]
+Filename: "{app}\KB-Smart-Print.exe"; Parameters: "--unregister-background"; Flags: runhidden waituntilterminated; RunOnceId: "KBBackgroundRegistration"
 #endif
 #endif

@@ -26,6 +26,8 @@ $p = Start-Process -FilePath $agent -ArgumentList '--release-check' -Wait -PassT
 if ($p.ExitCode -ne 0) { throw 'Installed agent rejected trusted signature' }
 $p = Start-Process -FilePath $agent -ArgumentList '--self-check' -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw 'Installed agent self-check failed' }
+$p = Start-Process -FilePath $agent -ArgumentList '--background-registration-check' -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw 'Disabled Windows Task Scheduler registration fixture failed' }
 # No launch, cloud activation, user documents, or physical printing in this validation.
 $p = Start-Process -FilePath $uninstaller[0].FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw 'Uninstallation failed' }

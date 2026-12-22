@@ -88,7 +88,10 @@ namespace KB.SmartPrint {
             tray.Icon = SystemIcons.Application; tray.Text = "KB Smart Print";
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open setup", null, (s,e) => { Show(); WindowState = FormWindowState.Normal; ActivateWindow(); });
-            menu.Items.Add("Exit", null, (s,e) => { exiting = true; Close(); });
+            menu.Items.Add("Exit (automatic recovery may restart)", null, (s,e) => {
+                if (busy || queueGate.IsRunning) { status.Text = "Active print processing; wait before exiting."; return; }
+                exiting = true; Close();
+            });
             tray.ContextMenuStrip = menu; tray.Visible = true;
             tray.DoubleClick += (s,e) => { Show(); WindowState = FormWindowState.Normal; ActivateWindow(); };
             timer.Interval = 30000;

@@ -52,7 +52,7 @@ try {
         requestId = $request.requestId
         sourceCommit = $env:GITHUB_SHA
         buildRun = $env:GITHUB_RUN_ID
-        validation = 'Signed installer, installed application, signed uninstaller, startup signature and self-check passed on isolated Windows runner'
+        validation = 'Signed installer, installed application, signed uninstaller, startup signature, self-check and disabled Task Scheduler registration passed on isolated Windows runner'
         certificateSubject = $cert.Subject
         certificateThumbprintSha1 = $thumb
         certificateSha256 = $certHash

@@ -37,7 +37,7 @@ namespace KB.SmartPrint {
             }
         }
         public Task<Dictionary<string, object>> Heartbeat(object[] printers) {
-            return Post("/api/agent/heartbeat", new { agentVersion = ReleaseProtocol.ProductionBuild ? "2.0.3" : "2.0.3-dev", hostname = Environment.MachineName, platform = "win32", printers = printers });
+            return Post("/api/agent/heartbeat", new { agentVersion = ReleaseProtocol.ProductionBuild ? "2.0.4" : "2.0.4-dev", hostname = Environment.MachineName, platform = "win32", printers = printers });
         }
         public Task<Dictionary<string, object>> ReleaseStatus() {
             return Post("/api/agent/release-status", new { protocolVersion = ReleaseProtocol.Version });

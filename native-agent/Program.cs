@@ -6,6 +6,18 @@ namespace KB.SmartPrint {
     internal static class Program {
         [STAThread]
         private static void Main(string[] args) {
+#if !KB_TRUST_FIXTURE
+            if (args.Length == 1 && (args[0] == "--register-background" || args[0] == "--unregister-background" || args[0] == "--background-registration-check")) {
+                if (!ReleaseProtocol.ProductionBuild) { Environment.ExitCode = 1; return; }
+                try {
+                    string executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                    if (args[0] == "--background-registration-check") BackgroundRegistration.SelfCheck(executable);
+                    else if (args[0] == "--register-background") BackgroundRegistration.InstallAndStart(executable);
+                    else BackgroundRegistration.Uninstall();
+                } catch { Environment.ExitCode = 1; }
+                return;
+            }
+#endif
             if (args.Length == 1 && args[0] == "--release-check") {
                 Environment.ExitCode = !ReleaseProtocol.IsProductionBinary ? 2 : (ReleaseProtocol.ProductionBuild ? 0 : 1);
                 return;
