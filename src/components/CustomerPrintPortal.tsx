@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Copy,
+  Download,
   Eye,
   FileSpreadsheet,
   FileText,
@@ -35,6 +36,7 @@ import type {
   PublicBranch,
 } from '../shared/types';
 import { apiUrl, safeReadJson } from '../utils/api';
+import { STANDALONE_APP_RELEASE_URL } from '../utils/standaloneApp';
 import { buildCombinedColourPdf, COLOUR_PHOTO_LAYOUTS, type ColourPhotoLayout } from '../utils/combinedColourPhotos';
 import { type InspectedDocument, inspectUploadedFile } from '../utils/documentInspector';
 import { AppDownloadModal } from './AppDownloadModal';
@@ -786,11 +788,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             <QrCode className="w-4 h-4 text-blue-600" />
             Branch &amp; QR
           </button>
-          <PWAInstallButton
-            branchCode={selectedBranch?.code}
-            branchName={selectedBranch?.name}
-            onOpenFreeTools={onOpenFreeTools}
-          />
+          <PWAInstallButton label="Install App" />
           <button
             type="button"
             onClick={() => setDriveModalState({ open: true, targetMode: 'bw' })}
@@ -1903,7 +1901,7 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
           </aside>
       </div>
 
-      {/* Customer Mobile App (WhatsApp Direct Share) & Free Document Tools Quick Strip */}
+      {/* Standalone App & Free Document Tools Quick Strip */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="rounded-2xl border border-emerald-200 bg-white p-5 sm:p-6 flex flex-col justify-between gap-4">
           <div className="flex items-start gap-3.5">
@@ -1912,26 +1910,30 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
             </div>
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                Mobile App · Direct WhatsApp Printing
+                New standalone app
               </p>
               <h2 className="mt-0.5 text-base font-bold text-slate-900">
-                Install KB Smart Print on Your Phone
+                KB Smart Print App
               </h2>
               <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                Share PDFs, Word files &amp; photos directly from <strong>WhatsApp → Share → KB Print</strong>{' '}
-                straight into Black &amp; White or Colour printing — works on Android &amp; iPhone.
+                Open the latest release of our standalone app and choose an available download for your device.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setShowAppModal(true)}
+            <a
+              href={STANDALONE_APP_RELEASE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors min-h-[40px]"
             >
-              <MessageCircle className="w-4 h-4" />
-              Install App &amp; WhatsApp Guide
+              <Download className="w-4 h-4" />
+              Install KB Smart Print App
+            </a>
+            <button type="button" onClick={() => setShowAppModal(true)}
+              className="inline-flex items-center min-h-[40px] text-xs font-semibold text-blue-700 hover:underline">
+              Download options
             </button>
             <button
               type="button"
@@ -2014,8 +2016,6 @@ export const CustomerPrintPortal: React.FC<CustomerPrintPortalProps> = ({
 
       {showAppModal && (
         <AppDownloadModal
-          branchCode={selectedBranch?.code}
-          branchName={selectedBranch?.name}
           onClose={() => setShowAppModal(false)}
           onOpenFreeTools={onOpenFreeTools}
         />
