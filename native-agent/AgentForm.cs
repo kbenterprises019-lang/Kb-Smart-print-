@@ -9,6 +9,9 @@ namespace KB.SmartPrint {
         private readonly ComboBox canon = new ComboBox(), epson = new ComboBox();
         private readonly Label status = new Label(), readiness = new Label();
         private bool checkingReadiness;
+        private readonly BoundedProbe<string[]> printerInventory = new BoundedProbe<string[]>();
+        private readonly BoundedProbe<string> canonProbe = new BoundedProbe<string>(), epsonProbe = new BoundedProbe<string>();
+        private DateTime nextEngineAttempt = DateTime.MinValue;
         private readonly Button activate = new Button();
         private readonly Timer timer = new Timer();
         private readonly Timer queueTimer = new Timer();
@@ -40,7 +43,7 @@ namespace KB.SmartPrint {
             var detect = new Button { Text = "Detect local printers", AutoSize = true };
             panel.Controls.Add(detect); panel.SetColumnSpan(detect, 2);
             detect.Click += async (s,e) => {
-                RefreshPrinterChoices();
+                await RefreshPrinterChoices();
                 await RefreshReadiness();
             };
             readiness.AutoSize = true;
@@ -101,22 +104,30 @@ namespace KB.SmartPrint {
                     config = BranchConfiguration.LoadForStartup();
                     branch.Text = config.BranchId; key.Text = config.AgentKey;
                 } catch { /* Local readiness does not require activation. */ }
-                RefreshPrinterChoices();
-                await RefreshReadiness();
-                await PrepareEngineAsync();
+                // Do not enumerate Windows queues or hash/download the PDF engine on
+                // the UI thread before starting the connection timers.
+                if (config != null) {
+                    if (!String.IsNullOrEmpty(config.CanonPrinter)) { canon.Items.Add(config.CanonPrinter); canon.SelectedItem = config.CanonPrinter; }
+                    if (!String.IsNullOrEmpty(config.EpsonPrinter)) { epson.Items.Add(config.EpsonPrinter); epson.SelectedItem = config.EpsonPrinter; }
+                }
+                timer.Start();
+                queueTimer.Start();
                 if (config != null && config.UnattendedPrintingEnabled && ProductionPrintingEnabled) await ActivateBranchAsync(true);
-                else if (!String.IsNullOrEmpty(managedEngine) || System.IO.File.Exists(FindPdfEngine()))
+                else {
+                    await RefreshPrinterChoices();
+                    await PrepareEngineAsync();
                     status.Text = ProductionPrintingEnabled
                         ? "Enter your branch activation details once to connect automatic printing."
                         : "Local monitoring active. Live cloud printing is not enabled.";
+                }
                 await RefreshReadiness();
-                timer.Start();
-                queueTimer.Start();
             };
         }
-        private void RefreshPrinterChoices() {
+        private async Task RefreshPrinterChoices() {
             try {
-                var names = PrintEngine.InstalledPrinters();
+                var names = await printerInventory.Read("installed", PrintEngine.InstalledPrinters, null, TimeSpan.FromSeconds(3));
+                if (IsDisposed) return;
+                if (names == null) { readiness.Text = "Windows printer detection delayed; saved queues retained."; return; }
                 string oldCanon = Convert.ToString(canon.SelectedItem);
                 string oldEpson = Convert.ToString(epson.SelectedItem);
                 if (String.IsNullOrEmpty(oldCanon) && config != null) oldCanon = config.CanonPrinter;
@@ -144,19 +155,27 @@ namespace KB.SmartPrint {
             panel.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left });
             control.Dock = DockStyle.Top; panel.Controls.Add(control);
         }
-        private static object Printer(string id, string name) {
+        private static async Task<object> Printer(string id, string name, BoundedProbe<string> probe, bool ready) {
             string state = "offline";
-            try { if (!String.IsNullOrEmpty(name)) state = SpoolerMonitor.ReadPrinterStatus(name); }
-            catch { state = "error"; }
-            return new { modelId = id, status = state, portName = (string)null, driverName = (string)null, lastError = (string)null };
+            string error = null;
+            if (!String.IsNullOrEmpty(name)) {
+                if (!ready) { state = "error"; error = "Verified PDF engine not ready."; }
+                else {
+                    state = await probe.Read(name, () => SpoolerMonitor.ReadPrinterStatus(name), "error", TimeSpan.FromSeconds(3));
+                    if (state == "error") error = "Windows printer status unavailable.";
+                }
+            }
+            return new { modelId = id, status = state, portName = (string)null, driverName = (string)null, lastError = error };
         }
-        private static object[] Printers(BranchConfiguration c) {
-            return new object[] { Printer("canon-ir-6575", c.CanonPrinter), Printer("epson-l3110", c.EpsonPrinter) };
+        private async Task<object[]> Printers(BranchConfiguration c, bool ready) {
+            return await Task.WhenAll(Printer("canon-ir-6575", c.CanonPrinter, canonProbe, ready),
+                Printer("epson-l3110", c.EpsonPrinter, epsonProbe, ready));
         }
         private async Task PrepareEngineAsync() {
             if (!ProductionPrintingEnabled && System.IO.File.Exists(FindPdfEngine())) return;
-            status.Text = "Preparing the official PDF engine. Please wait.";
-            try { managedEngine = await PdfEngineProvisioner.EnsureAsync(PdfEngineProvisioner.Root); }
+            status.Text = "Preparing the official PDF engine in background.";
+            managedEngine = null;
+            try { managedEngine = await Task.Run(() => PdfEngineProvisioner.EnsureAsync(PdfEngineProvisioner.Root)); }
             catch { status.Text = "PDF engine preparation unavailable. Existing files were not changed."; }
         }
         private string FindPdfEngine() {
@@ -176,26 +195,18 @@ namespace KB.SmartPrint {
                     CanonPrinter = Convert.ToString(canon.SelectedItem), EpsonPrinter = Convert.ToString(epson.SelectedItem),
                     ServerUrl = "https://kb-smart-print-api.kbenterprises019.workers.dev" };
                 c.Validate();
-                if (restoreSaved && ProductionPrintingEnabled) {
-                    var installed = PrintEngine.InstalledPrinters();
-                    if (!String.IsNullOrEmpty(c.CanonPrinter) && !Array.Exists(installed, n => String.Equals(n, c.CanonPrinter, StringComparison.OrdinalIgnoreCase)) ||
-                        !String.IsNullOrEmpty(c.EpsonPrinter) && !Array.Exists(installed, n => String.Equals(n, c.EpsonPrinter, StringComparison.OrdinalIgnoreCase)))
-                        throw new InvalidOperationException("Saved printer queue unavailable.");
-                }
                 if (!ProductionPrintingEnabled) {
                     c.Save();
                     config = c;
                     status.Text = "Local development configuration saved. Live cloud connection disabled.";
                     return;
                 }
-                await PrepareEngineAsync();
-                if (String.IsNullOrEmpty(managedEngine)) throw new InvalidOperationException("Verified PDF engine required.");
                 candidate = new CloudClient(c.ServerUrl, c.BranchId, c.AgentKey);
                 if (!ReleaseProtocol.IsApproved(await candidate.ReleaseStatus(), c.BranchId)) {
                     status.Text = "Cloud live printing is not authorized. No order claimed.";
                     return;
                 }
-                var heartbeat = await candidate.Heartbeat(Printers(c));
+                var heartbeat = await candidate.Heartbeat(await Printers(c, false));
                 object ok;
                 if (heartbeat == null || !heartbeat.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
                     throw new InvalidOperationException("Cloud connection not confirmed.");
@@ -203,8 +214,9 @@ namespace KB.SmartPrint {
                 c.Save();
                 if (cloud != null) cloud.Dispose();
                 cloud = candidate; candidate = null; config = c;
-                queue = new QueueController(cloud, FindPdfEngine(), c.CanonPrinter, c.EpsonPrinter, System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
-                status.Text = "Connected. Automatic printing authorized.";
+                queue = null;
+                nextEngineAttempt = DateTime.MinValue;
+                status.Text = "Connected. Preparing verified printing engine in background.";
             } catch { status.Text = "Activation failed. Check branch credentials, printers and connection."; }
             finally {
                 if (candidate != null) candidate.Dispose();
@@ -226,23 +238,33 @@ namespace KB.SmartPrint {
                 try {
                     var client = cloud;
                     var current = config;
-                    var printers = await Task.Run(() => Printers(current));
+                    var printers = await Printers(current, queue != null && System.IO.File.Exists(managedEngine));
                     var result = await client.Heartbeat(printers);
                     object ok;
                     if (result == null || !result.TryGetValue("ok", out ok) || !Object.Equals(ok, true))
                         throw new InvalidOperationException("Heartbeat not acknowledged.");
                     if (!IsDisposed && !queueGate.IsRunning)
-                        status.Text = "Connected. Automatic queue active.";
+                        status.Text = queue == null ? "Connected. PDF engine not ready; no jobs claimed." : "Connected. Automatic queue active.";
                 } catch {
                     if (!IsDisposed) status.Text = "Cloud unavailable. Retrying automatically.";
                 }
             });
         }
         private async Task PollQueue() {
-            if (busy || IsDisposed || !ProductionPrintingEnabled || cloud == null || queue == null) return;
+            if (busy || IsDisposed || !ProductionPrintingEnabled || cloud == null) return;
             await queueGate.TryRun(async () => {
                 activate.Enabled = false;
                 try {
+                    if (queue == null) {
+                        if (DateTime.UtcNow < nextEngineAttempt) return;
+                        // Engine preparation is allowed to take time without stopping the heartbeat.
+                        nextEngineAttempt = DateTime.UtcNow.AddMinutes(5);
+                        await PrepareEngineAsync();
+                        if (IsDisposed || String.IsNullOrEmpty(managedEngine)) return;
+                        var c = config;
+                        queue = new QueueController(cloud, managedEngine, c.CanonPrinter, c.EpsonPrinter,
+                            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KB Smart Print", "work"), c.BranchId);
+                    }
                     var controller = queue;
                     // The controller retains its authenticated claim, renewal, and
                     // persistent per-document duplicate protections.
